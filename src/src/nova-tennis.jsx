@@ -64,6 +64,26 @@ const discountInvalidMsg = (reason, lang) => reason === "no_effect"
   ? (lang==="th" ? "โค้ดนี้ใช้กับรายการจองนี้ไม่ได้ (ราคาปกติต่ำกว่าหรือเท่ากับราคาของโค้ดอยู่แล้ว) กรุณาตรวจสอบโค้ดอีกครั้ง" : "This code can't be used for this booking (the regular price is already at or below the code's price).")
   : (lang==="th" ? "โค้ดส่วนลดนี้ใช้ไม่ได้แล้ว (หมดอายุหรือถูกใช้ไปแล้ว) กรุณากลับไปตรวจสอบโค้ดอีกครั้ง" : "This discount code can no longer be used (expired or already used).");
 
+// ─── โปร "ชวนเพื่อนมาตี" ──────────────────────────────────────────────────────────
+// A จองแล้วใส่เบอร์เพื่อน B → แอดมินยืนยันการจองของ A + B จองครั้งแรกสำเร็จ (จ่ายจริง แอดมินยืนยัน) → ทั้งคู่ได้แพ็คเกจฟรี 1 ชั่วโมง (60 นาที) ไม่มีวันหมดอายุ
+const referralReasonMsg = (reason, lang) => {
+  const th = lang === "th";
+  const m = {
+    bad_format: th ? "เบอร์เพื่อนไม่ถูกต้อง (ต้องเป็นเลข 10 หลัก)" : "Invalid phone number (10 digits).",
+    self: th ? "ใส่เบอร์ของตัวเองไม่ได้ กรุณาใส่เบอร์เพื่อน" : "You can't use your own number — enter your friend's.",
+    too_short: th ? "ชวนเพื่อนใช้ได้กับการจองตั้งแต่ 60 นาที" : "Bring-a-friend works for bookings of 60 minutes or more.",
+    friend_not_eligible: th ? "เบอร์นี้ไม่เข้าเงื่อนไข — เพื่อนต้องเป็นเบอร์ใหม่ที่ยังไม่เคยจองหรือมีแพ็คเกจ และยังไม่เคยถูกชวน" : "This number isn't eligible — your friend must be new (no previous booking or package) and not already invited.",
+    not_ready: th ? "ระบบชวนเพื่อนยังไม่พร้อมใช้งาน กรุณาเว้นช่องชวนเพื่อนไว้แล้วจองต่อ หรือติดต่อแอดมิน" : "Bring-a-friend isn't available right now. Please leave it empty or contact us.",
+    free_booking: th ? "การจองที่ไม่ต้องจ่ายเงินใช้ชวนเพื่อนไม่ได้" : "Free bookings can't be used for bring-a-friend.",
+    not_with_package: th ? "การจองด้วยแพ็คเกจใช้ชวนเพื่อนไม่ได้" : "Package bookings can't be used for bring-a-friend.",
+  };
+  return m[reason] || (th ? "ใช้เบอร์เพื่อนนี้ไม่ได้ กรุณาตรวจสอบเบอร์" : "This friend number can't be used.");
+};
+const refStatusText = (s, lang) => ({ pending: ["รอแอดมินยืนยันการจอง", "Awaiting booking confirmation"], awaiting: ["รอเพื่อนจองครั้งแรก", "Waiting for your friend's first booking"], rewarded: ["ได้รับแพ็คเกจฟรีแล้ว", "Free packages granted"], revoked: ["ยกเลิกสิทธิ์", "Cancelled"], cancelled: ["ยกเลิก", "Cancelled"] }[s] || ["-", "-"])[lang === "th" ? 0 : 1];
+const maskPhone = (p) => (/^[0-9]{10}$/.test(p || "") ? `${p.slice(0, 3)}-xxx-${p.slice(-4)}` : (p || ""));
+const isFriendPkg = (p) => !!p && p.promo_code === "friend";        // แพ็คเกจรางวัล "ชวนเพื่อนมาตี"
+const noExpiryPkg = (p) => !!p && Number(p.expiry_days) >= 36500;  // ไม่มีวันหมดอายุ (เก็บเป็น 36500 วัน ≈ 100 ปี)
+
 const db = {
   // ดึงเวลาที่ถูกจองแล้ว ผ่านเซิร์ฟเวอร์ (ไม่เปิดตารางให้เบราว์เซอร์อ่านตรง)
   async getBookings(date, courtId) {
@@ -76,9 +96,12 @@ const db = {
     return group && group.length > 1 ? { ...booking, _group: group } : booking;
   },
   // สร้างการจอง — เซิร์ฟเวอร์เป็นคนคำนวณราคาสุดท้ายเองทั้งหมด (กันการแก้ไขราคาจากฝั่ง client)
-  async createBooking({ courtId, customerId, customerName, bookingDate, hour, startMinute, durationMinutes, discountCodeId }) {
+  async checkReferral(phone, durationMinutes) { // ชวนเพื่อนมาตี: ตรวจเบอร์เพื่อน → { ok, reason }
+    return await callBookingAction("checkReferral", { phone, durationMinutes });
+  },
+  async createBooking({ courtId, customerId, customerName, bookingDate, hour, startMinute, durationMinutes, discountCodeId, referralPhone }) {
     const { booking, error, reason } = await callBookingAction("createBooking", {
-      courtId, customerId, customerName, bookingDate, hour, startMinute, durationMinutes, discountCodeId,
+      courtId, customerId, customerName, bookingDate, hour, startMinute, durationMinutes, discountCodeId, ...(referralPhone ? { referralPhone } : {}),
     });
     if (error) return { error, reason };
     return { booking };
@@ -176,6 +199,25 @@ const uploadFailMsg = (up, lang) => (up?.error === "bad_type" ? (lang==="th" ? "
   : up?.error === "too_big" ? (lang==="th" ? "ไฟล์ใหญ่เกิน 8 MB กรุณาเลือกรูปที่เล็กกว่านี้" : "The file is larger than 8 MB. Please choose a smaller image.")
   : (lang==="th" ? "อัปโหลดสลิปไม่สำเร็จ กรุณาลองใหม่อีกครั้ง" : "Slip upload failed. Please try again."));
 
+// ─── โทเคนแอดมิน: "จดจำอุปกรณ์นี้" เก็บใน localStorage (30 วัน) / ไม่จดจำ = sessionStorage (ปิดแท็บแล้วหาย) ───
+const ADMIN_TOKEN_KEY = "nova_admin_token";
+function readAdminToken() {
+  for (const store of ["localStorage", "sessionStorage"]) {
+    try {
+      const tk = window[store].getItem(ADMIN_TOKEN_KEY);
+      if (!tk) continue;
+      if (Number(String(tk).split(".")[0]) > Date.now()) return tk;   // โทเคนมีเวลาหมดอายุอยู่ในตัว (expiry.signature) — หมดแล้วทิ้งเลย ไม่ต้องรอให้เซิร์ฟเวอร์ปฏิเสธ
+      window[store].removeItem(ADMIN_TOKEN_KEY);
+    } catch { /* no-op */ }
+  }
+  return null;
+}
+function saveAdminToken(tk, remember) {
+  try { window.localStorage.removeItem(ADMIN_TOKEN_KEY); window.sessionStorage.removeItem(ADMIN_TOKEN_KEY); } catch { /* no-op */ }
+  try { (remember ? window.localStorage : window.sessionStorage).setItem(ADMIN_TOKEN_KEY, tk); } catch { /* no-op */ }
+}
+function clearAdminToken() { try { window.localStorage.removeItem(ADMIN_TOKEN_KEY); window.sessionStorage.removeItem(ADMIN_TOKEN_KEY); } catch { /* no-op */ } }
+
 // ─── Admin API helper ───────────────────────────────────────────────────────────
 async function callAdminAction(action, token, payload) {
   const res = await fetch("/api/admin-actions", {
@@ -186,7 +228,7 @@ async function callAdminAction(action, token, payload) {
   // token หมดอายุ/ไม่ถูกต้อง — ล้างค่าที่ค้างอยู่แล้วบังคับกลับไปหน้าใส่รหัสผ่านใหม่ทันที
   // กันปัญหาหน้า Admin ค้างโชว์อยู่แบบไม่มีข้อมูล เพราะเข้าใจผิดว่ายัง login อยู่ทั้งที่ session หมดอายุแล้ว
   if (res.status === 401) {
-    try { sessionStorage.removeItem("nova_admin_token"); } catch { /* no-op */ }
+    clearAdminToken();
     window.location.reload();
     return new Promise(() => {}); // ค้างไว้เฉยๆ ระหว่างรอ reload ไม่ต้องส่งค่าอะไรกลับไปต่อ
   }
@@ -1362,29 +1404,37 @@ function BookingPage({ onProceed, lang="th" }) {
             <p style={{color:"var(--mu)",fontSize:14}}>{t.noSlot}</p>
           </div>
         ) : (
-          <div style={{display:"flex",flexDirection:"column",gap:6}}>
-            <div style={{display:"flex",gap:14,marginBottom:8,flexWrap:"wrap"}}>
+          <div>
+            <div style={{display:"flex",gap:14,marginBottom:6,flexWrap:"wrap"}}>
               <Dot color="var(--or)" label={`฿${availableSlots.find(s=>!s.peak)?.price ?? "-"} · Off Peak${isGroup?(lang==="th"?" (รวม 2 สนาม)":" (both courts)"):""}`} />
               <Dot color="var(--bl)" label={`฿${availableSlots.find(s=>s.peak)?.price ?? "-"} · Peak${isGroup?(lang==="th"?" (รวม 2 สนาม)":" (both courts)"):""}`} />
             </div>
-            {availableSlots.map(ts => {
-              const isSel = slot?.startMin === ts.startMin;
-              return (
-                <button key={ts.startMin} onClick={() => setSlot(ts)} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"13px 16px",borderRadius:10,border:`1.5px solid ${isSel?"var(--or)":"var(--dv)"}`,background:isSel?"var(--or-bg)":"#fff",cursor:"pointer",boxShadow:isSel?"0 2px 10px rgba(244,126,31,.15)":"none"}}>
-                  <div style={{display:"flex",alignItems:"center",gap:10}}>
-                    <div style={{width:8,height:8,borderRadius:"50%",background:ts.peak?"var(--bl)":"var(--or)"}} />
-                    <span style={{fontSize:14}}>{ts.label}</span>
-                  </div>
-                  <span style={{fontSize:14,fontWeight:700,color:ts.peak?"var(--bl)":"var(--or)"}}>฿{ts.price.toLocaleString()}</span>
-                </button>
-              );
-            })}
+            <p style={{fontSize:12,color:"var(--mu)",marginBottom:8}}>{lang==="th" ? `แตะเวลาเริ่ม — เล่นต่อเนื่อง ${duration} นาที` : `Tap a start time — ${duration} minutes of play`}</p>
+            <div data-testid="slot-grid" style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(78px,1fr))",gap:8}}>
+              {availableSlots.map(ts => {
+                const isSel = slot?.startMin === ts.startMin;
+                return (
+                  <button key={ts.startMin} data-testid={`slot-${ts.startMin}`} aria-pressed={isSel} onClick={() => setSlot(ts)}
+                    style={{padding:"6px 4px 5px",borderRadius:10,border:`1.5px solid ${isSel?"var(--or)":"var(--dv)"}`,background:isSel?"var(--or-bg)":"#fff",boxShadow:isSel?"0 0 0 2px rgba(244,126,31,.18)":"none",cursor:"pointer",textAlign:"center",lineHeight:1.2,fontFamily:"'Noto Sans Thai',sans-serif"}}>
+                    <span style={{display:"block",fontSize:15,fontWeight:700,color:isSel?"var(--or)":"var(--br)"}}>{minutesToLabel(ts.startMin)}</span>
+                    <span style={{display:"block",fontSize:11.5,fontWeight:700,marginTop:2,color:ts.peak?"var(--bl)":"var(--or)"}}>฿{ts.price.toLocaleString()}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
       </section>
-      <button className="btn-primary" disabled={!ready} onClick={() => onProceed({date, court: courts[0], courts: isGroup ? courts : null, slot})}>
-        {t.proceed}
-      </button>
+      <div data-testid="proceed-bar" style={{position:"sticky",bottom:66,zIndex:20,margin:"0 -16px",padding:"12px 16px 8px",background:"linear-gradient(to top, var(--cr) 80%, rgba(249,232,212,0))"}}>
+        {slot && date && (
+          <p data-testid="proceed-summary" style={{fontSize:12.5,fontWeight:700,color:"var(--br)",textAlign:"center",marginBottom:6}}>
+            📅 {fmtDate(date, lang)} • {slot.label} • {courts.map(c => c.courtName).join(" + ")} • <span style={{color:"var(--or)"}}>฿{slot.price.toLocaleString()}</span>
+          </p>
+        )}
+        <button className="btn-primary" disabled={!ready} onClick={() => onProceed({date, court: courts[0], courts: isGroup ? courts : null, slot})}>
+          {t.proceed}
+        </button>
+      </div>
     </div>
   );
 }
@@ -1458,6 +1508,8 @@ function CheckoutPage({ booking, onCancel, onConfirm, onConfirmWithPackage, onCo
 
   // โปรโมชั่นจองครั้งแรก — เฉพาะ 60 นาที และยังไม่เคยจองที่ไม่ถูกยกเลิกมาก่อนเลย (เซิร์ฟเวอร์เป็นคนชี้ขาดตอนยืนยันจริงอีกชั้น)
   const [firstTimePrice, setFirstTimePrice] = useState(null);
+  const [friendPhone, setFriendPhone] = useState("");   // ชวนเพื่อนมาตี: เบอร์เพื่อน (ไม่บังคับ)
+  const [friendChk, setFriendChk] = useState({ status: "idle", reason: "" });
   const [ftChecking, setFtChecking] = useState(false); // กำลังเช็คสิทธิ์โปรอยู่ — ยังไม่ให้กดยืนยัน กันราคาที่เห็นไม่ตรงกับที่ระบบคิดจริง
   useEffect(() => {
     setFirstTimePrice(null);
@@ -1486,6 +1538,20 @@ function CheckoutPage({ booking, onCancel, onConfirm, onConfirmWithPackage, onCo
   const basePrice = firstTimeEligible ? Math.min(slot.price, firstTimePrice) : slot.price;
   const discountAmount = discountApplied ? codeSaves : 0;
   const finalPrice = Math.max(0, basePrice - discountAmount);
+  // ชวนเพื่อนมาตี: เฉพาะการจองที่จ่ายเงินจริง ตั้งแต่ 60 นาที (ไม่ใช้สิทธิ์แพ็คเกจ / ไม่ใช่จอง 2 สนาม / ไม่ใช่การจองฟรี) — เซิร์ฟเวอร์ตรวจซ้ำอีกชั้นเสมอ
+  const refAvail = !isGroup && !useCredit && slot.durationMinutes >= 60 && finalPrice > 0;
+  useEffect(() => {
+    if (friendPhone.length !== 10) { setFriendChk({ status: "idle", reason: "" }); return; }
+    if (friendPhone === phone) { setFriendChk({ status: "bad", reason: "self" }); return; }
+    let cancelled = false;
+    setFriendChk({ status: "checking", reason: "" });
+    db.checkReferral(friendPhone, slot.durationMinutes)
+      .then(r => { if (!cancelled) setFriendChk(r && r.ok ? { status: "ok", reason: "" } : { status: "bad", reason: (r && r.reason) || "friend_not_eligible" }); })
+      .catch(() => { if (!cancelled) setFriendChk({ status: "bad", reason: "not_ready" }); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [friendPhone, phone, slot.durationMinutes]);
+  const refBlocked = refAvail && friendPhone.length > 0 && friendChk.status !== "ok";   // กรอกเบอร์เพื่อนไว้แล้วแต่ยังใช้ไม่ได้ → ให้แก้หรือลบก่อนไปต่อ
 
   const handleCheckCode = async () => {
     if (!discountCode.trim()) return;
@@ -1608,6 +1674,28 @@ function CheckoutPage({ booking, onCancel, onConfirm, onConfirmWithPackage, onCo
             </div>
           </div>
         )}
+        {refAvail ? (
+          <div data-testid="referral-box" style={{padding:"13px 14px",borderRadius:10,border:"1.5px solid rgba(94,151,174,.55)",background:"rgba(94,151,174,.09)"}}>
+            <p style={{fontSize:13.5,fontWeight:700,color:"var(--br)"}}>👫 {lang==="th" ? "ชวนเพื่อนมาตี (ไม่บังคับ)" : "Bring a friend (optional)"}</p>
+            <p style={{fontSize:12,color:"var(--mu)",lineHeight:1.6,margin:"4px 0 9px"}}>
+              {lang==="th"
+                ? "ใส่เบอร์เพื่อนที่ชวนมาตี — เมื่อแอดมินยืนยันการจองนี้ และเพื่อนจองครั้งแรกสำเร็จ คุณและเพื่อนจะได้แพ็คเกจฟรีคนละ 1 ชั่วโมง (60 นาที) ใช้ได้ทุกวัน ทุกเวลา ไม่มีวันหมดอายุ"
+                : "Enter your friend's number — once this booking is confirmed and your friend completes their first booking, you both get a free 1-hour (60 min) package, valid any day/time, no expiry."}
+            </p>
+            <input data-testid="friend-phone" inputMode="numeric" value={friendPhone} onChange={e => setFriendPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
+              placeholder={lang==="th" ? "เบอร์เพื่อน 10 หลัก" : "Friend's phone (10 digits)"}
+              style={{width:"100%",padding:"12px 14px",borderRadius:10,fontSize:15,background:"#fff",border:`1.5px solid ${friendChk.status==="bad" ? "#c0392b" : friendChk.status==="ok" ? "#2d7a4f" : "var(--dv)"}`,color:"var(--tx)",outline:"none"}} />
+            {friendPhone.length > 0 && friendPhone.length < 10 && <p data-testid="friend-note" style={{fontSize:12,marginTop:6,color:"var(--mu)"}}>{lang==="th" ? "กรอกเบอร์ให้ครบ 10 หลัก (หรือลบออกถ้าไม่ชวน)" : "Enter all 10 digits (or clear it if you're not inviting)."}</p>}
+            {friendChk.status === "checking" && <p data-testid="friend-note" style={{fontSize:12,marginTop:6,color:"var(--mu)"}}>{lang==="th" ? "กำลังตรวจสอบเบอร์..." : "Checking..."}</p>}
+            {friendChk.status === "ok" && <p data-testid="friend-note" style={{fontSize:12,marginTop:6,color:"#2d7a4f",lineHeight:1.6}}>{lang==="th" ? "✅ ใช้ได้ — คุณและเพื่อนจะได้แพ็คเกจฟรีคนละ 1 ชั่วโมง หลังเพื่อนจองครั้งแรกสำเร็จ" : "✅ Eligible — you and your friend each get a free hour after your friend's first booking."}</p>}
+            {friendChk.status === "bad" && <p data-testid="friend-note" style={{fontSize:12,marginTop:6,color:"#c0392b",lineHeight:1.6}}>❌ {referralReasonMsg(friendChk.reason, lang)}</p>}
+            {refBlocked && friendPhone.length === 10 && friendChk.status !== "checking" && <p style={{fontSize:11.5,marginTop:4,color:"var(--mu)"}}>{lang==="th" ? "แก้ไขหรือลบเบอร์เพื่อนออกเพื่อไปต่อ" : "Fix or clear the friend's number to continue."}</p>}
+          </div>
+        ) : (friendPhone.length > 0 && finalPrice === 0 && !isGroup && !useCredit ? (
+          <p data-testid="friend-free-note" style={{fontSize:12,color:"var(--mu)",lineHeight:1.6}}>👫 {lang==="th" ? "การจองที่ไม่ต้องจ่ายเงิน (โค้ดครอบคลุมทั้งยอด) ใช้ชวนเพื่อนไม่ได้" : "Free bookings can't be used for bring-a-friend."}</p>
+        ) : (!isGroup && !useCredit && slot.durationMinutes < 60 ? (
+          <p data-testid="friend-short-note" style={{fontSize:12,color:"var(--mu)",lineHeight:1.6}}>👫 {lang==="th" ? "ชวนเพื่อนมาตีใช้ได้กับการจองตั้งแต่ 60 นาทีขึ้นไป" : "Bring-a-friend is for bookings of 60 minutes or more."}</p>
+        ) : null))}
         {!useCredit && !isGroup && (   // ช่องโค้ดแสดงตลอด รวมถึงลูกค้าใหม่ — ระบบเลือกราคาที่ถูกกว่าระหว่างโปรจองครั้งแรกกับโค้ดให้เอง
           <div>
             <label style={{fontSize:13,fontWeight:600,color:"var(--br)",marginBottom:7,display:"block"}}>{t.discount}</label>
@@ -1629,7 +1717,7 @@ function CheckoutPage({ booking, onCancel, onConfirm, onConfirmWithPackage, onCo
       {linkErr && <p style={{fontSize:12.5,color:"#c0392b",marginBottom:10,lineHeight:1.6}}>{linkErr}</p>}
       <div style={{display:"flex",gap:12}}>
         <button onClick={onCancel} style={{flex:1,padding:"14px",borderRadius:"var(--r)",border:"1.5px solid var(--dv)",background:"#fff",color:"var(--mu)",fontSize:15,cursor:"pointer"}}>{t.cancel}</button>
-        <button disabled={!ok || ftChecking || checkingPkg || linking} onClick={async () => {
+        <button disabled={!ok || ftChecking || checkingPkg || linking || refBlocked} onClick={async () => {
           setLinkErr("");
           // ครั้งแรก: ผูกเบอร์กับบัญชี LINE ก่อน (เซิร์ฟเวอร์เช็คว่าเบอร์นี้ไม่ได้ผูกกับ LINE อื่น) ผ่านแล้วจึงไปต่อ
           if (lineSession && !lineSession.phone) {
@@ -1655,8 +1743,8 @@ function CheckoutPage({ booking, onCancel, onConfirm, onConfirmWithPackage, onCo
             onConfirmFree({ name: name.trim(), phone, discount });
             return;
           }
-          onConfirm({name:name.trim(),phone,discount:discountApplied?discount:null,finalPrice,discountAmount});
-        }} style={{flex:2,padding:"14px",borderRadius:"var(--r)",border:"none",background:(ok&&!ftChecking&&!checkingPkg&&!linking)?"linear-gradient(90deg,var(--or),var(--or2))":"var(--cr2)",color:(ok&&!ftChecking&&!checkingPkg&&!linking)?"#fff":"var(--mu)",fontWeight:700,fontSize:15,cursor:(ok&&!ftChecking&&!checkingPkg&&!linking)?"pointer":"not-allowed"}}>{linking?(lang==="th"?"กำลังผูกเบอร์...":"Linking..."):(finalPrice===0&&discount&&!firstTimeEligible&&!isGroup&&!useCredit&&ok&&!ftChecking&&!checkingPkg)?(lang==="th"?"ยืนยันการจอง (ใช้โค้ดเต็มจำนวน) ✓":"Confirm Booking (full-value code) ✓"):(ok&&(ftChecking||checkingPkg))?(lang==="th"?"กำลังตรวจสอบสิทธิ์...":"Checking eligibility..."):useCredit?(lang==="th"?"ยืนยันการจอง (ใช้สิทธิ์) ✓":"Confirm Booking (Use Credit) ✓"):t.confirmBooking}</button>
+          onConfirm({name:name.trim(),phone,discount:discountApplied?discount:null,finalPrice,discountAmount,referralPhone:(refAvail && friendPhone.length === 10 && friendChk.status === "ok") ? friendPhone : null});
+        }} style={{flex:2,padding:"14px",borderRadius:"var(--r)",border:"none",background:(ok&&!ftChecking&&!checkingPkg&&!linking&&!refBlocked)?"linear-gradient(90deg,var(--or),var(--or2))":"var(--cr2)",color:(ok&&!ftChecking&&!checkingPkg&&!linking&&!refBlocked)?"#fff":"var(--mu)",fontWeight:700,fontSize:15,cursor:(ok&&!ftChecking&&!checkingPkg&&!linking&&!refBlocked)?"pointer":"not-allowed"}}>{linking?(lang==="th"?"กำลังผูกเบอร์...":"Linking..."):(finalPrice===0&&discount&&!firstTimeEligible&&!isGroup&&!useCredit&&ok&&!ftChecking&&!checkingPkg)?(lang==="th"?"ยืนยันการจอง (ใช้โค้ดเต็มจำนวน) ✓":"Confirm Booking (full-value code) ✓"):(ok&&(ftChecking||checkingPkg))?(lang==="th"?"กำลังตรวจสอบสิทธิ์...":"Checking eligibility..."):useCredit?(lang==="th"?"ยืนยันการจอง (ใช้สิทธิ์) ✓":"Confirm Booking (Use Credit) ✓"):t.confirmBooking}</button>
       </div>
     </div>
   );
@@ -1710,11 +1798,13 @@ function PaymentPage({ booking, customer, onDone, lang="th", resumeBooking, onCr
             startMinute: slot.startMinute || 0,
             durationMinutes: slot.durationMinutes || 60,
             discountCodeId: discount?.id || null,
+            referralPhone: customer.referralPhone || null,
           });
       const { booking: b, error, reason } = result;
       if (error) {
         // บัญชี/เบอร์มีปัญหา → บอกสาเหตุ / นอกนั้นคือช่วงเวลาเพิ่งถูกจองไปโดยคนอื่น (แข่งกันจองพร้อมกัน)
         alert(error === "discount_invalid" ? discountInvalidMsg(reason, lang)
+          : error === "referral_invalid" ? referralReasonMsg(reason, lang) + (lang==="th" ? "\n\nการจองนี้ยังไม่ถูกสร้าง กรุณากลับไปจองใหม่ (เว้นช่องชวนเพื่อนไว้ หรือใส่เบอร์เพื่อนคนอื่น)" : "\n\nYour booking wasn't created. Please start again (leave the friend field empty or use another number).")
           : (accountErrMsg(error, lang) || (lang==="th" ? "ขออภัย ช่วงเวลานี้เพิ่งถูกจองไปแล้ว กรุณาเลือกช่วงเวลาใหม่" : "Sorry, this time slot was just booked. Please choose another time.")));
         onDone(customer.phone);
         return;
@@ -1831,6 +1921,9 @@ function PaymentPage({ booking, customer, onDone, lang="th", resumeBooking, onCr
         </div>
         {discountAmount > 0 && (
           <p style={{fontSize:12,color:"#2d7a4f",marginTop:8}}>🏷 {t.saveDiscount} ฿{discountAmount.toLocaleString()}</p>
+        )}
+        {customer.referralPhone && (
+          <p data-testid="payment-referral" style={{fontSize:12,color:"#2d5f8a",marginTop:8,lineHeight:1.6}}>👫 {lang==="th" ? `ชวนเพื่อน ${maskPhone(customer.referralPhone)} — เมื่อแอดมินยืนยันการจองนี้ และเพื่อนจองครั้งแรกสำเร็จ คุณและเพื่อนจะได้แพ็คเกจฟรีคนละ 1 ชั่วโมง` : `Friend ${maskPhone(customer.referralPhone)} — free 1-hour packages for you both after this booking is confirmed and your friend completes their first booking.`}</p>
         )}
       </div>
 
@@ -1968,6 +2061,7 @@ function PackagePage({ lang="th", lineSession, onLineLogin, onLinkPhone }) {
   const [myPkgs, setMyPkgs] = useState([]);
   const [lookupLoading, setLookupLoading] = useState(false);
   const [searched, setSearched] = useState(false);
+  const [showPastPkgs, setShowPastPkgs] = useState(false);   // แสดงแพ็คเกจที่หมดอายุ/ใช้ครบแล้ว/ยกเลิก (ซ่อนไว้ กดดูได้)
 
   // ล็อกอิน LINE แล้วและมีเบอร์ที่ผูกไว้ → แสดงแพ็คเกจของฉันให้เลย ไม่ต้องกดค้นหา
   useEffect(() => {
@@ -2092,22 +2186,24 @@ function PackagePage({ lang="th", lineSession, onLineLogin, onLinkPhone }) {
         )}
         {myPkgs.length > 0 && (
           <div style={{display:"flex",flexDirection:"column",gap:10}}>
-            {myPkgs.map(p => {
+            {(() => { const card = (p, dim = false) => {
               const st = pkgStatusInfo(p.status);
               const expired = p.status==="active" && p.expiry_date && new Date(p.expiry_date+"T23:59:59") < new Date();
               return (
-                <div key={p.id} className="card" style={p.status==="pending" ? {border:"2px solid var(--or)"} : undefined}>
+                <div key={p.id} className="card" data-testid={`pkg-card-${p.id}`} style={{...(p.status==="pending" ? {border:"2px solid var(--or)"} : {}), ...(dim ? {opacity:.72} : {})}}>
                   <div style={{padding:"13px 16px"}}>
                     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
-                      <span style={{fontWeight:700,color:"var(--br)",fontSize:14}}>{promoOf(p.promo_code) ? promoLabel(promoOf(p.promo_code), lang==="th") : <>{p.tier==="peak"?"Peak":"Off Peak"} × {p.total_credits} {lang==="th"?"ครั้ง":"sessions"}</>}</span>
-                      <span style={{fontSize:11.5,fontWeight:600,color:expired?"#c0392b":st.color,background:`${expired?"#c0392b":st.color}18`,padding:"3px 9px",borderRadius:20}}>
-                        {expired ? (lang==="th"?"หมดอายุแล้ว":"Expired") : st.text}
+                      <span style={{fontWeight:700,color:"var(--br)",fontSize:14}}>{isFriendPkg(p) ? (lang==="th" ? "🎁 ชวนเพื่อนมาตี • ฟรี 1 ชั่วโมง" : "🎁 Friend referral • 1 free hour") : promoOf(p.promo_code) ? promoLabel(promoOf(p.promo_code), lang==="th") : <>{p.tier==="peak"?"Peak":"Off Peak"} × {p.total_credits} {lang==="th"?"ครั้ง":"sessions"}</>}</span>
+                      <span style={{fontSize:11.5,fontWeight:600,color:expired?"#c0392b":(p.status==="active" && Number(p.remaining_credits) <= 0) ? "#7a6a5a" : st.color,background:`${expired?"#c0392b":(p.status==="active" && Number(p.remaining_credits) <= 0) ? "#7a6a5a" : st.color}18`,padding:"3px 9px",borderRadius:20}}>
+                        {expired ? (lang==="th"?"หมดอายุแล้ว":"Expired") : (p.status==="active" && Number(p.remaining_credits) <= 0) ? (lang==="th"?"ใช้ครบแล้ว":"Used up") : st.text}
                       </span>
                     </div>
                     {p.status==="active" && !expired && (
                       <>
                         <Row label={lang==="th"?"เหลือ":"Remaining"} val={`${p.remaining_credits} / ${p.total_credits} ${lang==="th"?"ครั้ง":"sessions"}${p.reserved_credits > 0 ? (lang==="th" ? ` (จองรอยืนยัน ${p.reserved_credits})` : ` (${p.reserved_credits} pending)`) : ""}`} />
-                        {p.expiry_date ? (
+                        {noExpiryPkg(p) ? (
+                          <Row label={lang==="th"?"อายุแพ็คเกจ":"Validity"} val={lang==="th" ? "ไม่มีวันหมดอายุ — ใช้เมื่อไรก็ได้ ทุกวัน ทุกเวลา" : "No expiry — use any day, any time"} />
+                        ) : p.expiry_date ? (
                           <>
                             {p.first_use_date && <Row label={lang==="th"?"เริ่มนับอายุ":"Started"} val={niceDate(p.first_use_date, lang)} />}
                             <Row label={lang==="th"?"ใช้เล่นได้ถึง":"Play until"} val={niceDate(p.expiry_date, lang)} />
@@ -2120,7 +2216,7 @@ function PackagePage({ lang="th", lineSession, onLineLogin, onLinkPhone }) {
                     {(p.status==="pending" || p.status==="reviewing") && (
                       <Row label={lang==="th"?"อายุการใช้งาน":"Valid for"} val={lang==="th"?`${p.expiry_days} วัน (นับจากวันเล่นครั้งแรกที่จองด้วยแพ็คเกจ)`:`${p.expiry_days} days (counted from your first play date)`} />
                     )}
-                    <Row label={t.rowPrice} val={`฿${p.price?.toLocaleString()}`} />
+                    <Row label={t.rowPrice} val={isFriendPkg(p) ? (lang==="th" ? "ฟรี (ชวนเพื่อนมาตี)" : "Free (bring-a-friend)") : `฿${p.price?.toLocaleString()}`} />
                     {p.status==="pending" && (
                       <div style={{display:"flex",gap:8,marginTop:12}}>
                         <button onClick={() => { setResumed(true); setPkg(p); }} data-testid={`resume-${p.id}`} style={{flex:2,padding:"12px 8px",borderRadius:10,border:"none",background:"linear-gradient(90deg,var(--or),var(--or2))",color:"#fff",fontWeight:800,fontSize:14,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif"}}>
@@ -2134,7 +2230,28 @@ function PackagePage({ lang="th", lineSession, onLineLogin, onLinkPhone }) {
                   </div>
                 </div>
               );
-            })}
+            };
+            // แสดงเฉพาะแพ็คเกจที่ยังใช้งานได้ (รอชำระ/รอยืนยัน หรือ ใช้งานอยู่ที่ยังเหลือสิทธิ์และไม่หมดอายุ) — ที่หมดอายุ/ใช้ครบแล้ว/ยกเลิก ซ่อนไว้ กดปุ่มด้านล่างเพื่อดู
+            const expiredPkg = (p) => p.status === "expired" || (p.status === "active" && p.expiry_date && new Date(p.expiry_date + "T23:59:59") < new Date());
+            const isLivePkg = (p) => p.status === "pending" || p.status === "reviewing" || (p.status === "active" && Number(p.remaining_credits) > 0 && !expiredPkg(p));
+            const livePkgs = myPkgs.filter(isLivePkg), pastPkgs = myPkgs.filter(p => !isLivePkg(p));
+            return (
+              <>
+                {livePkgs.length === 0 && (
+                  <div data-testid="no-live-pkgs" style={{background:"#fff",borderRadius:"var(--r)",padding:"18px",textAlign:"center",border:"1px solid var(--dv)"}}>
+                    <p style={{color:"var(--mu)",fontSize:13.5}}>{lang==="th" ? "ยังไม่มีแพ็คเกจที่ใช้งานได้ในขณะนี้" : "No usable packages right now"}</p>
+                  </div>
+                )}
+                {livePkgs.map(p => card(p))}
+                {pastPkgs.length > 0 && (
+                  <button data-testid="past-toggle" onClick={() => setShowPastPkgs(v => !v)} style={{padding:"11px 14px",borderRadius:10,border:"1.5px dashed var(--dv)",background:"#fff",color:"var(--mu)",fontWeight:700,fontSize:13,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif"}}>
+                    {showPastPkgs ? "▲ " : "▼ "}{lang==="th" ? `แพ็คเกจที่หมดอายุ / ใช้ครบแล้ว / ยกเลิก (${pastPkgs.length})` : `Expired / used up / cancelled (${pastPkgs.length})`}
+                  </button>
+                )}
+                {showPastPkgs && pastPkgs.map(p => card(p, true))}
+              </>
+            );
+            })()}
           </div>
         )}
       </section>
@@ -2804,6 +2921,7 @@ function CancelPage({ lang="th", initialPhone="", lockedPhone="" }) {
                 <Row label={`🕐 ${t.time}`} val={`${minutesToLabel(startMin)} – ${minutesToLabel(startMin+dur)}`} />
                 {b.moved_from && <Row label={lang==="th" ? "🕐 เลื่อนเวลาแล้ว" : "🕐 Rescheduled"} val={(() => { const m = parseMovedFrom(b.moved_from); return lang==="th" ? `เดิม ${niceDate(m.date, lang)} ${m.time}` : `Was ${niceDate(m.date, lang)} ${m.time}`; })()} />}
                 {b.coach_name && <Row label={lang==="th" ? "👤 โค้ช" : "👤 Coach"} val={b.coach_name} />}
+                {b.referral && <Row label={lang==="th" ? "👫 ชวนเพื่อน" : "👫 Friend"} val={`${maskPhone(b.referral.invited_phone)} • ${refStatusText(b.referral.status, lang)}`} />}
                 <Row label={t.rowPrice} val={b.coach_order_id ? (lang==="th" ? `ชำระแล้ว (ใช้สิทธิ์คอร์ส C-${b.coach_order_id}${(b.duration_minutes || 60) >= 120 ? " • 2 ครั้ง" : ""})` : `Paid (course C-${b.coach_order_id}${(b.duration_minutes || 60) >= 120 ? " • 2 sessions" : ""})`) : `฿${b.price?.toLocaleString()}`} />
               </div>
             </div>
@@ -2856,9 +2974,8 @@ export default function AppV2() {
   const [booking, setBooking] = useState(null);
   const [customer, setCustomer] = useState(null);
   const [resumeBooking, setResumeBooking] = useState(null);
-  const [adminToken, setAdminToken] = useState(() => {
-    try { return sessionStorage.getItem("nova_admin_token") || null; } catch { return null; }
-  });
+  const [adminToken, setAdminToken] = useState(() => readAdminToken());
+  const [adminRemember, setAdminRemember] = useState(true);   // "จดจำอุปกรณ์นี้ 30 วัน" (ค่าเริ่มต้น: ติ๊ก)
   const [adminMode, setAdminMode] = useState(() => {
     try { return window.location.pathname.replace(/\/$/, "") === "/admin"; } catch { return false; }
   });
@@ -3149,13 +3266,13 @@ export default function AppV2() {
       const res = await fetch("/api/admin-actions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "login", password: adminPw.trim() }), // ตัดช่องว่างหัวท้าย (คีย์บอร์ดมือถือชอบเติมให้เอง)
+        body: JSON.stringify({ action: "login", password: adminPw.trim(), remember: adminRemember }), // ตัดช่องว่างหัวท้าย (คีย์บอร์ดมือถือชอบเติมให้เอง)
       });
       let data = null;
       try { data = await res.json(); } catch { /* ไม่ใช่ JSON */ }
       if (data?.ok && data.token) {
         setAdminToken(data.token);
-        try { sessionStorage.setItem("nova_admin_token", data.token); } catch { /* no-op */ }
+        saveAdminToken(data.token, adminRemember);
       } else if (res.status === 401) {
         showErr("รหัสผ่านไม่ถูกต้อง", 2500);
       } else if (res.status === 500 && data?.error === "Server not configured") {
@@ -3173,7 +3290,7 @@ export default function AppV2() {
     setAdminToken(null);
     setAdminMode(false);
     setAdminPw("");
-    try { sessionStorage.removeItem("nova_admin_token"); } catch { /* no-op */ }
+    clearAdminToken();
   };
 
   if (lineCbStatus) return (
@@ -3204,6 +3321,10 @@ export default function AppV2() {
             onKeyDown={e=>e.key==="Enter"&&handleAdminLogin()}
             placeholder="รหัสผ่าน"
             style={{width:"100%",padding:"12px 14px",borderRadius:10,border:`1.5px solid ${adminErr?"#c0392b":"var(--dv)"}`,fontSize:15,marginBottom:12,outline:"none"}} />
+          <label data-testid="admin-remember" style={{display:"flex",alignItems:"flex-start",gap:8,textAlign:"left",fontSize:12.5,color:"var(--br)",lineHeight:1.5,marginBottom:12,cursor:"pointer"}}>
+            <input type="checkbox" checked={adminRemember} onChange={e=>setAdminRemember(e.target.checked)} style={{marginTop:3,width:16,height:16,accentColor:"#F47E1F",flexShrink:0}} />
+            <span>จดจำอุปกรณ์นี้ 30 วัน (ไม่ต้องใส่รหัสทุกครั้ง)<br /><span style={{fontSize:11,color:"var(--mu)"}}>ไม่ควรติ๊กในเครื่องที่ใช้ร่วมกับคนอื่น • กด "ออกจากระบบ" เพื่อล้างได้เสมอ</span></span>
+          </label>
           {adminErr && <p style={{color:"#c0392b",fontSize:12,marginBottom:8,lineHeight:1.5}}>{adminErrMsg || "รหัสผ่านไม่ถูกต้อง"}</p>}
           <button onClick={handleAdminLogin} disabled={adminChecking}
             style={{width:"100%",padding:"13px",borderRadius:10,border:"none",background:"#663924",color:"#F47E1F",fontWeight:700,fontSize:15,cursor:adminChecking?"not-allowed":"pointer",fontFamily:"'Noto Sans Thai',sans-serif",opacity:adminChecking?0.7:1}}>
@@ -3594,7 +3715,7 @@ function AdminDashboard({ token, onLogout }) {
       (nbUseCoach
         ? `👤 โค้ช: ${coachNameClean}\nตัดสิทธิ์คอร์ส C-${nbCoach.id} ${nbCoachUnits > 1 ? `${nbCoachUnits} ครั้ง (ครั้งที่ ${nbCoach.sessions_used + 1}–${nbCoach.sessions_used + nbCoachUnits}/${nbCoach.sessions}, ${nb.duration} นาที)` : `ครั้งที่ ${nbCoach.sessions_used + 1}/${nbCoach.sessions}`} (เหลือ ${nbCoach.remaining - nbCoachUnits} ครั้งหลังตัด) • ยืนยันทันที\n\nยืนยันการจอง?`
         : nbUsePkg
-        ? `ตัดสิทธิ์แพ็คเกจ ${nbUnits} ครั้ง (${nbPkg.tier === "peak" ? "Peak" : "Off Peak"}) เหลือ ${nbPkg.remaining_credits - nbUnits} ครั้งหลังตัด • ยืนยันทันที${!nbPkg.expiry_date && nbPkg.expiry_days > 0 ? `\n🗓 เริ่มนับอายุแพ็คเกจวันที่ ${nb.date} (ใช้เล่นได้ ${nbPkg.expiry_days} วัน ถึง ${addDaysIsoClient(nb.date, nbPkg.expiry_days - 1)})` : ""}\n\nยืนยันการจอง?`
+        ? `ตัดสิทธิ์แพ็คเกจ ${nbUnits} ครั้ง (${nbPkg.tier === "peak" ? "Peak" : "Off Peak"}) เหลือ ${nbPkg.remaining_credits - nbUnits} ครั้งหลังตัด • ยืนยันทันที${!nbPkg.expiry_date && nbPkg.expiry_days > 0 && !noExpiryPkg(nbPkg) ? `\n🗓 เริ่มนับอายุแพ็คเกจวันที่ ${nb.date} (ใช้เล่นได้ ${nbPkg.expiry_days} วัน ถึง ${addDaysIsoClient(nb.date, nbPkg.expiry_days - 1)})` : ""}\n\nยืนยันการจอง?`
         : `ยอดรวม ฿${total.toLocaleString()} • ${nb.status === "confirmed" ? "ชำระแล้ว (ยืนยันทันที)" : "รอชำระ"}\n\nยืนยันการจอง?`));
     if (!ok) return;
     setNbBusy(true); setNbMsg(null); setNbConfirmText(null); setNbCopied(false);
@@ -3822,6 +3943,13 @@ function AdminDashboard({ token, onLogout }) {
   const tierOfBk = (d, h) => { const dow = new Date(d + "T00:00:00").getDay(); return (dow === 0 || dow === 6 || h >= 16) ? "peak" : "offpeak"; };
   const grpCourts = (b) => b.group_id ? [...new Set([...bookings, ...queue].filter(x => x.group_id === b.group_id && x.status !== "cancelled").map(x => x.court_id))].sort() : [b.court_id];
   const movedTag = (b) => { if (!b.moved_from) return null; const m = parseMovedFrom(b.moved_from); return <div style={{fontSize:10.5,fontWeight:700,color:"#2d5f8a",marginTop:2}}>🕐 เลื่อนแล้ว (จาก {m.date === b.booking_date ? m.time : `${niceDate(m.date)} ${m.time}`})</div>; };
+const refTag = (b) => { // ชวนเพื่อนมาตี: ป้ายสถานะใต้ชื่อลูกค้า (ผู้ชวน)
+  if (!b.referral) return null;
+  const s = b.referral.status;
+  const txt = s === "pending" ? "รอยืนยันการจอง" : s === "awaiting" ? "รอเพื่อนจองครั้งแรก" : s === "rewarded" ? "ให้แพ็คเกจฟรีแล้ว" : s === "revoked" ? "เรียกคืนสิทธิ์แล้ว" : "ยกเลิก";
+  const col = s === "rewarded" ? "#2d7a4f" : (s === "cancelled" || s === "revoked") ? "#c0392b" : "#2d5f8a";
+  return <div data-testid={`ref-${b.id}`} style={{fontSize:10.5,fontWeight:700,color:col,marginTop:2}}>👫 ชวน {b.referral.invited_phone} • {txt}</div>;
+};
   const submitMove = async () => {
     if (!mv || mvBusy) return;
     const { b } = mv;
@@ -4218,7 +4346,7 @@ function AdminDashboard({ token, onLogout }) {
                               <td>{new Date(b.booking_date).toLocaleDateString("th-TH",{day:"2-digit",month:"short"})}</td>
                               <td style={{fontWeight:700}}>Court {b.court_id}{b.group_id && <span title="จอง 2 สนามพร้อมกัน โอนครั้งเดียว" style={{marginLeft:6,fontSize:10.5,fontWeight:700,color:"var(--bl)",background:"var(--bl-bg)",padding:"2px 6px",borderRadius:10}}>🔗 คู่</span>}</td>
                               <td>{fmtTime(b)}{movedTag(b)}</td>
-                              <td style={{fontWeight:600}}>{b.customer_name || "-"}{b.booked_by === "admin" && <span style={{marginLeft:4,fontSize:10,fontWeight:700,color:"#7a4a00",background:"rgba(255,213,74,.5)",padding:"1px 6px",borderRadius:8}}>📞 แอดมิน</span>}{b.coach_name && <span style={{marginLeft:4,fontSize:10,fontWeight:700,color:"#2d5f8a",background:"rgba(94,151,174,.22)",padding:"1px 6px",borderRadius:8}}>👤 โค้ช {b.coach_name}</span>}</td>
+                              <td style={{fontWeight:600}}>{b.customer_name || "-"}{refTag(b)}{b.booked_by === "admin" && <span style={{marginLeft:4,fontSize:10,fontWeight:700,color:"#7a4a00",background:"rgba(255,213,74,.5)",padding:"1px 6px",borderRadius:8}}>📞 แอดมิน</span>}{b.coach_name && <span style={{marginLeft:4,fontSize:10,fontWeight:700,color:"#2d5f8a",background:"rgba(94,151,174,.22)",padding:"1px 6px",borderRadius:8}}>👤 โค้ช {b.coach_name}</span>}</td>
                               <td>{b.customer_id}</td>
                               <td style={{fontWeight:700,color:"var(--or)"}}>{b.package_id ? "🎟 แพ็คเกจ" : `฿${b.price?.toLocaleString()}`}</td>
                               <td>{b.slip_url ? <a href={b.slip_url} target="_blank" rel="noreferrer" style={{color:"var(--bl)",fontWeight:600}}>ดูสลิป 🔗</a> : <span style={{color:"var(--mu)"}}>-</span>}</td>
@@ -4270,7 +4398,7 @@ function AdminDashboard({ token, onLogout }) {
                           <tr key={b.id} id={`bk-${b.id}`} style={highlightId === b.id ? {background:"rgba(255,213,74,.4)",outline:"2px solid #E8A200"} : undefined}>
                             <td style={{fontWeight:700}}>Court {b.court_id}{b.group_id && <span title="จอง 2 สนามพร้อมกัน โอนครั้งเดียว" style={{marginLeft:6,fontSize:10.5,fontWeight:700,color:"var(--bl)",background:"var(--bl-bg)",padding:"2px 6px",borderRadius:10}}>🔗 คู่</span>}</td>
                             <td>{fmtTime(b)}{movedTag(b)}</td>
-                            <td style={{fontWeight:600}}>{b.customer_name || "-"}{b.booked_by === "admin" && <span style={{marginLeft:4,fontSize:10,fontWeight:700,color:"#7a4a00",background:"rgba(255,213,74,.5)",padding:"1px 6px",borderRadius:8}}>📞 แอดมิน</span>}{b.coach_name && <span style={{marginLeft:4,fontSize:10,fontWeight:700,color:"#2d5f8a",background:"rgba(94,151,174,.22)",padding:"1px 6px",borderRadius:8}}>👤 โค้ช {b.coach_name}</span>}</td>
+                            <td style={{fontWeight:600}}>{b.customer_name || "-"}{refTag(b)}{b.booked_by === "admin" && <span style={{marginLeft:4,fontSize:10,fontWeight:700,color:"#7a4a00",background:"rgba(255,213,74,.5)",padding:"1px 6px",borderRadius:8}}>📞 แอดมิน</span>}{b.coach_name && <span style={{marginLeft:4,fontSize:10,fontWeight:700,color:"#2d5f8a",background:"rgba(94,151,174,.22)",padding:"1px 6px",borderRadius:8}}>👤 โค้ช {b.coach_name}</span>}</td>
                             <td>{b.customer_id}</td>
                             <td style={{fontWeight:700,color:"var(--or)"}}>{b.package_id ? "🎟 แพ็คเกจ" : `฿${b.price?.toLocaleString()}`}</td>
                             <td>{b.slip_url ? <a href={b.slip_url} target="_blank" rel="noreferrer" style={{color:"var(--bl)",fontWeight:600}}>ดูสลิป 🔗</a> : <span style={{color:"var(--mu)"}}>-</span>}</td>
@@ -4499,7 +4627,7 @@ function AdminDashboard({ token, onLogout }) {
                   <div style={{background:"var(--or-bg)",border:"1px solid var(--dv)",borderRadius:10,padding:12}}>
                     {nbPkgs.length > 1 && (
                       <select value={nb.packageId} onChange={e => setNb(p => ({ ...p, packageId: e.target.value }))} style={{width:"100%",padding:"10px 12px",borderRadius:8,border:"1.5px solid var(--dv)",fontSize:14,background:"#fff",marginBottom:10}}>
-                        {nbPkgs.map(p => <option key={p.id} value={p.id}>{p.tier === "peak" ? "Peak" : "Off Peak"} • เหลือ {p.remaining_credits}/{p.total_credits}{p.reserved_credits > 0 ? ` (จองค้าง ${p.reserved_credits})` : ""}{p.expiry_date ? ` • หมดอายุ ${p.expiry_date}` : ""}</option>)}
+                        {nbPkgs.map(p => <option key={p.id} value={p.id}>{p.tier === "peak" ? "Peak" : "Off Peak"} • เหลือ {p.remaining_credits}/{p.total_credits}{p.reserved_credits > 0 ? ` (จองค้าง ${p.reserved_credits})` : ""}{isFriendPkg(p) ? " • 🎁 ชวนเพื่อน ไม่มีวันหมดอายุ" : p.expiry_date ? ` • หมดอายุ ${p.expiry_date}` : ""}</option>)}
                       </select>
                     )}
                     {nbPkg && (
@@ -4508,7 +4636,7 @@ function AdminDashboard({ token, onLogout }) {
                         รายการนี้ใช้ <b style={{color:"var(--or)"}}>{nbUnits} ครั้ง</b> ({nb.duration} นาที) → เหลือ {Math.max(0, nbPkg.remaining_credits - nbUnits)} ครั้งหลังตัด • ยืนยันทันที ไม่มียอดชำระ
                       </p>
                     )}
-                    {nbPkg && !nbPkg.expiry_date && nbPkg.expiry_days > 0 && !pkgProblem && <p style={{fontSize:12,color:"#8a5a00",background:"rgba(255,213,74,.28)",borderRadius:8,padding:"7px 10px",marginTop:8,lineHeight:1.6}}>🗓 แพ็คเกจนี้ยังไม่เริ่มนับอายุ — การจองนี้ (วันเล่น {niceDate(nb.date)}) จะเป็นวันแรก ใช้เล่นได้ {nbPkg.expiry_days} วัน ถึง {niceDate(addDaysIsoClient(nb.date, nbPkg.expiry_days - 1))}</p>}
+                    {nbPkg && !nbPkg.expiry_date && nbPkg.expiry_days > 0 && !noExpiryPkg(nbPkg) && !pkgProblem && <p style={{fontSize:12,color:"#8a5a00",background:"rgba(255,213,74,.28)",borderRadius:8,padding:"7px 10px",marginTop:8,lineHeight:1.6}}>🗓 แพ็คเกจนี้ยังไม่เริ่มนับอายุ — การจองนี้ (วันเล่น {niceDate(nb.date)}) จะเป็นวันแรก ใช้เล่นได้ {nbPkg.expiry_days} วัน ถึง {niceDate(addDaysIsoClient(nb.date, nbPkg.expiry_days - 1))}</p>}
                     {pkgProblem && <p style={{fontSize:12.5,color:"#c0392b",fontWeight:600,marginTop:8,lineHeight:1.6}}>⚠️ {pkgProblem}</p>}
                   </div>
                 )}
@@ -4646,7 +4774,7 @@ function AdminDashboard({ token, onLogout }) {
                         <tr key={pk.id}>
                           <td style={{fontWeight:600}}>{pk.customer_name || "-"}</td>
                           <td>{pk.customer_id}</td>
-                          <td>{pk.tier==="peak"?"Peak":"Off Peak"} × {pk.total_credits} ครั้ง{pk.promo_code && <span style={{marginLeft:6,fontSize:10,fontWeight:700,color:"#fff",background:"#E8690F",padding:"1px 6px",borderRadius:8,whiteSpace:"nowrap"}}>🔥 11.11</span>}{pk.sold_by === "admin" && <span title={pk.admin_note || ""} style={{marginLeft:6,fontSize:10,fontWeight:700,color:"#7a4a00",background:"rgba(255,213,74,.5)",padding:"1px 6px",borderRadius:8,whiteSpace:"nowrap"}}>📞 แอดมินขาย{pk.price < pk.list_price ? " (ลดราคา)" : ""}</span>}</td>
+                          <td>{pk.tier==="peak"?"Peak":"Off Peak"} × {pk.total_credits} ครั้ง{pk.promo_code && pk.promo_code !== "friend" && <span style={{marginLeft:6,fontSize:10,fontWeight:700,color:"#fff",background:"#E8690F",padding:"1px 6px",borderRadius:8,whiteSpace:"nowrap"}}>🔥 11.11</span>}{pk.promo_code === "friend" && <span style={{marginLeft:6,fontSize:10,fontWeight:700,color:"#2d5f8a",background:"rgba(94,151,174,.25)",padding:"1px 6px",borderRadius:8,whiteSpace:"nowrap"}}>🎁 ชวนเพื่อน</span>}{pk.sold_by === "admin" && <span title={pk.admin_note || ""} style={{marginLeft:6,fontSize:10,fontWeight:700,color:"#7a4a00",background:"rgba(255,213,74,.5)",padding:"1px 6px",borderRadius:8,whiteSpace:"nowrap"}}>📞 แอดมินขาย{pk.price < pk.list_price ? " (ลดราคา)" : ""}</span>}</td>
                           <td style={{fontWeight:700,color:"var(--or)"}}>฿{pk.price?.toLocaleString()}</td>
                           <td>{pk.slip_url ? <a href={pk.slip_url} target="_blank" rel="noreferrer" style={{color:"var(--bl)",fontWeight:600}}>ดูสลิป 🔗</a> : <span style={{color:"var(--mu)"}}>-</span>}</td>
                           <td><span style={{fontSize:12,fontWeight:600,color:pk.status==="reviewing"?"#e67e22":"var(--mu)"}}>{pk.status==="reviewing"?"🔍 รอการยืนยัน":"⏳ รอชำระ"}</span></td>
@@ -4691,11 +4819,11 @@ function AdminDashboard({ token, onLogout }) {
                           <tr key={pk.id}>
                             <td style={{fontWeight:600}}>{pk.customer_name || "-"}</td>
                             <td>{pk.customer_id}</td>
-                            <td>{pk.tier==="peak"?"Peak":"Off Peak"} × {pk.total_credits}{pk.promo_code && <span style={{marginLeft:6,fontSize:10,fontWeight:700,color:"#fff",background:"#E8690F",padding:"1px 6px",borderRadius:8,whiteSpace:"nowrap"}}>🔥 11.11</span>}{pk.sold_by === "admin" && <span title={pk.admin_note || ""} style={{marginLeft:6,fontSize:10,fontWeight:700,color:"#7a4a00",background:"rgba(255,213,74,.5)",padding:"1px 6px",borderRadius:8,whiteSpace:"nowrap"}}>📞 แอดมินขาย{pk.list_price != null && pk.price < pk.list_price ? " (ลดราคา)" : ""}</span>}</td>
+                            <td>{pk.tier==="peak"?"Peak":"Off Peak"} × {pk.total_credits}{pk.promo_code && pk.promo_code !== "friend" && <span style={{marginLeft:6,fontSize:10,fontWeight:700,color:"#fff",background:"#E8690F",padding:"1px 6px",borderRadius:8,whiteSpace:"nowrap"}}>🔥 11.11</span>}{pk.promo_code === "friend" && <span style={{marginLeft:6,fontSize:10,fontWeight:700,color:"#2d5f8a",background:"rgba(94,151,174,.25)",padding:"1px 6px",borderRadius:8,whiteSpace:"nowrap"}}>🎁 ชวนเพื่อน</span>}{pk.sold_by === "admin" && <span title={pk.admin_note || ""} style={{marginLeft:6,fontSize:10,fontWeight:700,color:"#7a4a00",background:"rgba(255,213,74,.5)",padding:"1px 6px",borderRadius:8,whiteSpace:"nowrap"}}>📞 แอดมินขาย{pk.list_price != null && pk.price < pk.list_price ? " (ลดราคา)" : ""}</span>}</td>
                             <td>{used!=null ? `${used} ครั้ง` : "-"}</td>
                             <td>{pk.status==="active" ? `${pk.remaining_credits} / ${pk.total_credits}` : "-"}</td>
                             <td>{pk.activated_at ? parseUtc(pk.activated_at).toLocaleDateString("th-TH",{day:"2-digit",month:"short",year:"numeric",timeZone:"Asia/Bangkok"}) : "-"}</td>
-                            <td>{pk.expiry_date ? new Date(pk.expiry_date).toLocaleDateString("th-TH",{day:"2-digit",month:"short",year:"numeric"}) : (pk.status === "active" ? <span style={{color:"var(--mu)",fontSize:12}}>ยังไม่เริ่มนับ</span> : "-")}</td>
+                            <td>{noExpiryPkg(pk) ? <span style={{color:"var(--mu)",fontSize:12}}>ไม่มีวันหมดอายุ</span> : pk.expiry_date ? new Date(pk.expiry_date).toLocaleDateString("th-TH",{day:"2-digit",month:"short",year:"numeric"}) : (pk.status === "active" ? <span style={{color:"var(--mu)",fontSize:12}}>ยังไม่เริ่มนับ</span> : "-")}</td>
                             <td>
                               <span style={{fontSize:11.5,fontWeight:600,color:expired?"#c0392b":pk.status==="active"?"#2d7a4f":pk.status==="cancelled"?"#c0392b":"var(--mu)"}}>
                                 {expired ? "หมดอายุแล้ว" : pk.status==="active" ? "ใช้งานได้" : pk.status==="cancelled" ? "ยกเลิกแล้ว" : pk.status==="reviewing" ? "รอการยืนยัน" : "รอชำระ"}
@@ -4902,7 +5030,7 @@ function AdminDashboard({ token, onLogout }) {
                                         return (
                                           <tr key={b.id}>
                                             <td>{fmtCreatedTime(b.created_time)}</td>
-                                            <td style={{fontWeight:600}}>{b.customer_name || "-"}</td>
+                                            <td style={{fontWeight:600}}>{b.customer_name || "-"}{refTag(b)}</td>
                                             <td>Court {b.court_id}</td>
                                             <td>{new Date(b.booking_date).toLocaleDateString("th-TH",{day:"2-digit",month:"short"})}</td>
                                             <td>{fmtTime(b)}</td>
@@ -5217,11 +5345,11 @@ function AdminDashboard({ token, onLogout }) {
                       return (
                         <div key={pk.id} style={{border:"1px solid var(--dv)",borderRadius:12,padding:12,marginBottom:12}}>
                           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
-                            <p style={{fontWeight:800,color:"var(--br)",margin:0}}>{pk.tier === "peak" ? "Peak" : "Off Peak"} × {pk.total_credits} ครั้ง</p>
+                            <p style={{fontWeight:800,color:"var(--br)",margin:0}}>{pk.tier === "peak" ? "Peak" : "Off Peak"} × {pk.total_credits} ครั้ง{isFriendPkg(pk) && <span style={{marginLeft:6,fontSize:10.5,fontWeight:700,color:"#2d5f8a",background:"rgba(94,151,174,.25)",padding:"1px 6px",borderRadius:8}}>🎁 ชวนเพื่อน</span>}</p>
                             <span style={{fontSize:12,fontWeight:700,color:stCol}}>{stTxt}</span>
                           </div>
                           <p style={{fontSize:12,color:"var(--mu)",margin:"4px 0 8px",lineHeight:1.6}}>
-                            ราคา ฿{(pk.price || 0).toLocaleString()} • เปิดใช้ {pk.activated_at ? parseUtc(pk.activated_at).toLocaleDateString("th-TH", { day: "numeric", month: "short", year: "2-digit", timeZone: "Asia/Bangkok" }) : "-"} • {pk.expiry_date ? `${pk.first_use_date ? `เริ่มนับ ${fmtDay(pk.first_use_date)} • ` : ""}หมดอายุ ${fmtDay(pk.expiry_date)}` : (pk.status === "active" ? "ยังไม่เริ่มนับอายุ (เริ่มนับจากวันเล่นครั้งแรกที่จอง)" : "หมดอายุ -")}
+                            ราคา ฿{(pk.price || 0).toLocaleString()} • เปิดใช้ {pk.activated_at ? parseUtc(pk.activated_at).toLocaleDateString("th-TH", { day: "numeric", month: "short", year: "2-digit", timeZone: "Asia/Bangkok" }) : "-"} • {noExpiryPkg(pk) ? "ไม่มีวันหมดอายุ" : pk.expiry_date ? `${pk.first_use_date ? `เริ่มนับ ${fmtDay(pk.first_use_date)} • ` : ""}หมดอายุ ${fmtDay(pk.expiry_date)}` : (pk.status === "active" ? "ยังไม่เริ่มนับอายุ (เริ่มนับจากวันเล่นครั้งแรกที่จอง)" : "หมดอายุ -")}
                           </p>
                           {pk.status === "active" && (
                             <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:8}}>
