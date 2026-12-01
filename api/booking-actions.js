@@ -252,6 +252,8 @@ async function notifySlipBooking(row) {
     const startMin = (row.hour || 0) * 60 + (row.start_minute || 0);
     const dur = row.duration_minutes || 60;
     const sentAt = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().substr(11, 5);
+    let refLine = "";
+    try { const { body: rr } = await sb(`referrals?booking_id=eq.${row.id}&select=invited_phone,status`); if (rr && rr[0] && rr[0].status === "pending") refLine = `👫 ชวนเพื่อน: ${rr[0].invited_phone} (ได้แพ็คเกจฟรี 1 ชม. ทั้งคู่ หลังเพื่อนจองครั้งแรกสำเร็จ)\n`; } catch { /* no-op */ }
     await notifyTelegram(
       `🔔 <b>มีลูกค้าส่งสลิปใหม่</b>\n\n` +
       `🎾 สนาม: ${all.map((r) => `Court ${r.court_id}`).join(" + ")}\n` +
@@ -259,7 +261,7 @@ async function notifySlipBooking(row) {
       `🕐 เวลา: ${minutesToLabel(startMin)}–${minutesToLabel(startMin + dur)}\n` +
       `💰 ยอด: ฿${all.reduce((s, r) => s + (r.price || 0), 0).toLocaleString()}\n` +
       `👤 ชื่อ: ${esc(row.customer_name || "-")}\n` +
-      `📞 เบอร์: ${row.customer_id}\n` +
+      `📞 เบอร์: ${row.customer_id}\n` + refLine +
       `🕓 ส่งสลิปเมื่อเวลา: ${sentAt} น. (ไทย)\n\n` +
       `สถานะ: รอการตรวจสอบ\nกรุณาเข้าไปตรวจสอบและยืนยันที่หน้า Admin Dashboard`
     );
@@ -363,6 +365,50 @@ async function isFirstTimeCustomer(customerId) {
   );
   if (!ok) { console.error("isFirstTimeCustomer query failed"); return false; } // เช็คไม่ได้ → ไม่ให้โปร (ปลอดภัยฝั่งร้านไว้ก่อน)
   return !(body && body.length > 0);
+}
+
+// ─── โปร "ชวนเพื่อนมาตี" ──────────────────────────────────────────────────────────
+// A จอง (จ่ายจริง ตั้งแต่ 60 นาที) แล้วใส่เบอร์เพื่อน B → แพ็คเกจฟรี 1 ชั่วโมง (60 นาที) ของ A และ B (คนละ 1 แพ็คเกจ ไม่มีวันหมดอายุ ใช้ได้ทุกวัน ทุกเวลา) จะเกิดขึ้นเมื่อครบ 2 ข้อ:
+//   (1) แอดมินยืนยันการจองของ A  และ  (2) B "จองครั้งแรกสำเร็จ" = มีการจองที่จ่ายเงินจริงของเบอร์ B ที่แอดมินยืนยันแล้ว (กันการสุ่ม/ใส่เบอร์ปลอมรับของฟรี)
+//   สถานะ referrals: pending (รอแอดมินยืนยันการจองของ A) → awaiting (รอ B จองครั้งแรก) → rewarded (ให้ทั้งคู่แล้ว)
+// ไฟล์นี้: ตรวจสิทธิ์เบอร์เพื่อน + "จองเบอร์เพื่อนไว้" ตอนสร้างการจอง / การให้สิทธิ์จริงอยู่ที่ admin-actions.js (onBookingConfirmedReferral)
+// กติกา (ปรับได้ที่ REFERRAL): เพื่อนต้องเป็นเบอร์ใหม่ (ยังไม่เคยจอง/ไม่มีแพ็คเกจ) ถูกชวนได้ครั้งเดียว และไม่ใช่เบอร์ตัวเอง
+const REFERRAL = { minDurationMinutes: 60, holdMinutes: 30 };
+// รายการชวนของ "เบอร์เพื่อน" ที่ยังนับอยู่ = rewarded หรือ pending ที่การจองของผู้ชวนยังมีชีวิต
+// pending ที่การจองถูกยกเลิก/ค้างรอชำระเกิน holdMinutes = ทิ้งแล้ว → ปล่อยเบอร์เพื่อนคืน (ตั้งเป็น cancelled) ไม่ให้เบอร์เพื่อนถูกล็อกค้างตลอดไป
+async function activeReferralsFor(invitedPhone) {
+  const { ok, body } = await sb(`referrals?invited_phone=eq.${invitedPhone}&status=in.(pending,awaiting,rewarded)&select=*`);
+  if (!ok || !Array.isArray(body)) return null; // ยังไม่มีตาราง (ยังไม่ได้รัน SQL)
+  const live = [];
+  for (const r of body) {
+    if (r.status === "rewarded" || r.status === "awaiting") { live.push(r); continue; } // awaiting = การจองของ A ยืนยันแล้ว รอเพื่อนมาจองครั้งแรก — ยังล็อกเบอร์เพื่อนไว้
+    let stale;
+    if (r.booking_id == null) stale = Date.now() - new Date(r.created_time).getTime() > 2 * 60 * 1000; // การจองยังสร้างไม่เสร็จ (เพิ่งจองเบอร์ไว้) ไม่เกิน 2 นาที
+    else {
+      const { body: bk } = await sb(`bookings?id=eq.${r.booking_id}&select=status,created_time`);
+      const b = (bk || [])[0];
+      stale = !b || b.status === "cancelled" || (b.status === "pending" && Date.now() - new Date(b.created_time).getTime() > REFERRAL.holdMinutes * 60 * 1000);
+    }
+    if (stale) await sb(`referrals?id=eq.${r.id}&status=eq.pending`, { method: "PATCH", body: JSON.stringify({ status: "cancelled" }) });
+    else live.push(r);
+  }
+  return live;
+}
+// reason: bad_format / self / too_short / friend_not_eligible (เพื่อนไม่ใช่เบอร์ใหม่ หรือถูกชวนไปแล้ว — ตอบรวมกัน ไม่บอกว่าเป็นเพราะอะไร กันคนไล่เดาว่าเบอร์ไหนเป็นลูกค้า) / not_ready (ยังไม่ได้รัน SQL)
+async function validateReferral(inviterPhone, friendPhone, durationMinutes) {
+  if (!/^[0-9]{10}$/.test(friendPhone || "")) return { ok: false, reason: "bad_format" };
+  if (friendPhone === inviterPhone) return { ok: false, reason: "self" };
+  if (durationMinutes != null && durationMinutes < REFERRAL.minDurationMinutes) return { ok: false, reason: "too_short" };
+  const live = await activeReferralsFor(friendPhone);
+  if (live === null) return { ok: false, reason: "not_ready" };
+  if (live.length) return { ok: false, reason: "friend_not_eligible" };
+  if (!(await isFirstTimeCustomer(friendPhone))) return { ok: false, reason: "friend_not_eligible" };
+  const { body: pk } = await sb(`packages?customer_id=eq.${friendPhone}&status=neq.cancelled&select=id&limit=1`);
+  if (pk && pk.length) return { ok: false, reason: "friend_not_eligible" };
+  return { ok: true };
+}
+async function cancelReferralForBooking(bookingId) { // การจองถูกยกเลิกก่อนยืนยัน → ปล่อยเบอร์เพื่อนคืน
+  try { await sb(`referrals?booking_id=eq.${bookingId}&status=eq.pending`, { method: "PATCH", body: JSON.stringify({ status: "cancelled" }) }); } catch { /* no-op */ }
 }
 
 async function getActiveIntervals(bookingDate, courtId) {
@@ -634,7 +680,12 @@ export default async function handler(req, res) {
         if (!me.phone) { res.status(200).json({ bookings: [] }); return; } // ยังไม่ผูกเบอร์ = ยังไม่มีการจองของตัวเอง
         if (me.phone !== phone) { res.status(403).json({ error: "not_owner" }); return; } // ดูได้เฉพาะเบอร์ที่ผูกกับบัญชี LINE ของตัวเอง
         const { body } = await sb(`bookings?customer_id=eq.${phone}&select=*&order=booking_date.desc`);
-        res.status(200).json({ bookings: body || [] });
+        let list = body || [];
+        try { // ใส่สถานะ "ชวนเพื่อน" ให้ผู้ชวนเห็นในการจองของตัวเอง
+          const { ok: rok, body: refs } = await sb(`referrals?inviter_phone=eq.${phone}&select=booking_id,invited_phone,status`);
+          if (rok && Array.isArray(refs) && refs.length) { const m = new Map(refs.map((x) => [String(x.booking_id), x])); list = list.map((b) => m.has(String(b.id)) ? { ...b, referral: { invited_phone: m.get(String(b.id)).invited_phone, status: m.get(String(b.id)).status } } : b); }
+        } catch { /* no-op */ }
+        res.status(200).json({ bookings: list });
         return;
       }
 
@@ -658,6 +709,7 @@ export default async function handler(req, res) {
 
       case "createBooking": {
         const { courtId, bookingDate, hour, startMinute, durationMinutes, discountCodeId, packageId } = p;
+        const referralPhone = p.referralPhone ? String(p.referralPhone).trim() : ""; // ชวนเพื่อนมาตี: เบอร์เพื่อน (ไม่บังคับ)
         const who = await getLinkedCustomer(p.session);
         if (who.error) { res.status(403).json({ error: who.error }); return; }
         const customerId = who.phone; // เบอร์ที่ผูกกับบัญชี LINE เท่านั้น
@@ -682,6 +734,7 @@ export default async function handler(req, res) {
         const day = dateObj.getDay();
         const isWeekend = day === 0 || day === 6;
         const isPeak = isWeekend || hour >= 16;
+        if (referralPhone && packageId) { res.status(400).json({ error: "referral_invalid", reason: "not_with_package" }); return; } // การจองด้วยแพ็คเกจไม่นับเป็นการชวนเพื่อน (กันสิทธิ์ฟรีเกิดสิทธิ์ฟรี)
 
         // ─── จองด้วยสิทธิ์แพ็คเกจ ──────────────────────────────────────────────────
         // ไม่ตัดสิทธิ์ทันที — สร้างเป็นสถานะ "รอการยืนยัน" ก่อน แจ้งเตือนแอดมินทันที
@@ -763,17 +816,35 @@ export default async function handler(req, res) {
           if (!peek.error && regularPrice - peek.amount < promoPrice) { isFirstTimePromo = false; basePrice = regularPrice; }
         }
 
+        // ชวนเพื่อนมาตี: ตรวจเบอร์เพื่อน แล้ว "จองเบอร์เพื่อนไว้" ก่อน (ดัชนีเฉพาะที่ฐานข้อมูลกัน 2 คนชวนเพื่อนคนเดียวกันพร้อมกัน) — ถ้าขั้นตอนถัดไปล้มเหลวจะยกเลิกการจองเบอร์
+        let referralRow = null;
+        if (referralPhone) {
+          const rv = await validateReferral(customerId, referralPhone, durationMinutes);
+          if (!rv.ok) { res.status(400).json({ error: "referral_invalid", reason: rv.reason }); return; }
+          const rins = await sb(`referrals`, { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify({ inviter_phone: customerId, invited_phone: referralPhone, status: "pending" }) });
+          referralRow = Array.isArray(rins.body) ? rins.body[0] : null;
+          if (!rins.ok || !referralRow) {
+            if (rins.status === 409) { res.status(400).json({ error: "referral_invalid", reason: "friend_not_eligible" }); return; }
+            console.error("referral insert failed:", rins.status, rins.body); res.status(500).json({ error: "referral_invalid", reason: "not_ready" }); return;
+          }
+        }
+        const dropReferral = async () => { if (referralRow) { try { await sb(`referrals?id=eq.${referralRow.id}`, { method: "DELETE" }); } catch { /* no-op */ } } };
+
         let discountAmount = 0;
         let discountRow = null;
         if (discountCodeId && !isFirstTimePromo) {
           const claim = await claimDiscount(discountCodeId, basePrice);
-          if (claim.error) { res.status(400).json({ error: "discount_invalid", reason: claim.error, ...(claim.fixed_price != null ? { fixed_price: claim.fixed_price } : {}) }); return; } // โค้ดหมดอายุ/ถูกใช้แล้ว/ใช้ไม่ได้ — ไม่แอบคิดราคาเต็มโดยลูกค้าไม่รู้
+          if (claim.error) { await dropReferral(); res.status(400).json({ error: "discount_invalid", reason: claim.error, ...(claim.fixed_price != null ? { fixed_price: claim.fixed_price } : {}) }); return; } // โค้ดหมดอายุ/ถูกใช้แล้ว/ใช้ไม่ได้ — ไม่แอบคิดราคาเต็มโดยลูกค้าไม่รู้
           discountAmount = claim.amount;
           discountRow = claim.row;
         }
         const finalPrice = Math.max(0, basePrice - discountAmount);
         // โค้ดครอบคลุมทั้งยอด (เหลือ 0 บาท) = ไม่มีอะไรให้โอน/แนบสลิป → ส่งเป็น "รอแอดมินยืนยัน" ตรงๆ เหมือนการจองด้วยแพ็คเกจ
         const isFree = finalPrice === 0 && !!discountRow;
+        if (referralRow && finalPrice === 0) { // การจองที่ไม่ต้องจ่ายเงิน (ฟรีด้วยโค้ด) ไม่นับเป็นการชวนเพื่อน
+          await dropReferral(); if (discountRow) await releaseDiscountById(discountRow.id);
+          res.status(400).json({ error: "referral_invalid", reason: "free_booking" }); return;
+        }
 
         await sb(`customers`, {
           method: "POST",
@@ -789,11 +860,13 @@ export default async function handler(req, res) {
         }]);
         const bookingRow = (cins.rows || [])[0];
         if (!bookingRow) {
+          await dropReferral();
           if (discountRow) await releaseDiscountById(discountRow.id); // สร้างการจองไม่สำเร็จ (หรือมีคนจองตัดหน้าพอดี) → คืนสิทธิ์โค้ด
           if (cins.error === "slot_taken") { res.status(409).json({ error: "slot_taken" }); return; }
           res.status(500).json({ error: "insert_failed" }); return;
         }
 
+        if (referralRow) await sb(`referrals?id=eq.${referralRow.id}`, { method: "PATCH", body: JSON.stringify({ booking_id: bookingRow.id }) }); // ผูกรายการชวนกับการจองนี้
         if (isFree) {
           await notifyTelegram(
             `🎁 <b>มีการจองด้วยโค้ดส่วนลดเต็มจำนวน</b>\n` +
@@ -802,7 +875,7 @@ export default async function handler(req, res) {
             `🕐 ${minutesToLabel(startMin)}–${minutesToLabel(endMin)}\n🏷 โค้ด ${esc(discountRow.code)} (฿${discountAmount})`
           );
         }
-        res.status(200).json({ booking: bookingRow, isFirstTimePromo, free: isFree });
+        res.status(200).json({ booking: bookingRow, isFirstTimePromo, free: isFree, referral: referralRow ? { phone: referralPhone } : null });
         return;
       }
 
@@ -881,6 +954,7 @@ export default async function handler(req, res) {
               method: "PATCH", body: JSON.stringify({ status: "cancelled", slip_url: slipUrl }),
             });
             if (cur.discount_code) await releaseDiscountByCode(cur.discount_code);
+            await cancelReferralForBooking(cur.id);
             const s1 = (cur.hour || 0) * 60 + (cur.start_minute || 0);
             await notifyTelegram(
               `⚠️ <b>ลูกค้าส่งสลิปช้า แต่ช่วงเวลานี้ถูกจองไปแล้ว</b>\n` +
@@ -936,6 +1010,7 @@ export default async function handler(req, res) {
         const row = (body || [])[0] || null;
         if (ok && row) {
           if (row.discount_code) await releaseDiscountByCode(row.discount_code); // ยกเลิกรายการที่ยังไม่ได้ชำระ/ยังไม่ยืนยัน → คืนสิทธิ์ใช้โค้ด
+          await cancelReferralForBooking(row.id); // ปล่อยเบอร์เพื่อนที่ชวนไว้คืน
           if (row.package_id) await releasePackageStartIfUnused(row.package_id); // การจองด้วยแพ็คเกจถูกยกเลิก → ถ้าไม่เหลือการจองอื่น ถอยกลับเป็นยังไม่เริ่มนับอายุ
           let courtLabel = `Court ${row.court_id}`;
           let totalPrice = row.price || 0;
@@ -1171,6 +1246,15 @@ export default async function handler(req, res) {
           await sb(`bookings?group_id=eq.${encodeURIComponent(body[0].group_id)}&utm=is.null`, { method: "PATCH", body: JSON.stringify({ utm }) });
         }
         res.status(200).json({ ok: !!ok });
+        return;
+      }
+
+      case "checkReferral": {
+        // ตรวจเบอร์เพื่อนก่อนกดยืนยัน (หน้ายืนยันการจองเรียกตอนกรอกครบ 10 หลัก) — ผลสุดท้ายเซิร์ฟเวอร์ตรวจซ้ำตอนสร้างการจองเสมอ
+        const who = await getLinkedCustomer(p.session);
+        if (who.error) { res.status(403).json({ error: who.error }); return; }
+        const v = await validateReferral(who.phone, String(p.phone || "").trim(), p.durationMinutes == null ? null : Number(p.durationMinutes));
+        res.status(200).json(v);
         return;
       }
 
