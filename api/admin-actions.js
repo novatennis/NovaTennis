@@ -17,7 +17,8 @@ const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
 const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 const TOKEN_SECRET = process.env.ADMIN_TOKEN_SECRET || ADMIN_PASSWORD;
-const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // โทเคนหมดอายุใน 12 ชั่วโมง
+const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // โทเคนปกติหมดอายุใน 12 ชั่วโมง
+const REMEMBER_TTL_MS = 30 * 24 * 60 * 60 * 1000; // ติ๊ก "จดจำอุปกรณ์นี้" = 30 วัน (ไม่ต้องใส่รหัสทุกครั้ง) — เปลี่ยน ADMIN_TOKEN_SECRET (หรือรหัสผ่าน) เพื่อบังคับให้ทุกเครื่องล็อกอินใหม่
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const ADMIN_TELEGRAM_CHAT_IDS = process.env.ADMIN_TELEGRAM_CHAT_IDS; // คั่นด้วยจุลภาค
 const nameLen = (s) => Array.from(String(s ?? "")).length; // นับเป็นตัวอักษร (emoji 1 ตัว ไม่ใช่ 2)
@@ -35,11 +36,110 @@ async function notifyTelegram(text) {
   ));
 }
 
+// ─── โปร "ชวนเพื่อนมาตี": ให้สิทธิ์เมื่อแอดมินยืนยันการจอง / เรียกคืนเมื่อยกเลิกหลังยืนยัน ─────────────────────────
+// A จองแล้วใส่เบอร์เพื่อน B (เก็บในตาราง referrals ตอนสร้างการจอง) → แอดมินกดยืนยัน → ให้แพ็คเกจฟรี 1 ชั่วโมง (60 นาที) แก่ A และ B คนละ 1 แพ็คเกจ
+// แพ็คเกจรางวัล: tier peak (ใช้ได้ทุกวัน ทุกเวลา) 1 ครั้ง ไม่มีวันหมดอายุ (expiry_days = NO_EXPIRY_DAYS ≈ 100 ปี) promo_code = "friend"
+const NO_EXPIRY_DAYS = 36500;
+async function friendNameOf(phone) {
+  const { body: lu } = await sb(`line_users?phone=eq.${phone}&select=customer_name,display_name&limit=1`);
+  if (lu && lu[0] && (lu[0].customer_name || lu[0].display_name)) return lu[0].customer_name || lu[0].display_name;
+  const { body: cu } = await sb(`customers?customer_id=eq.${phone}&select=customer_name&limit=1`);
+  return (cu && cu[0] && cu[0].customer_name) || "เพื่อน (ชวนมาตี)";
+}
+async function createRewardPackage(phone, name, bookingId) {
+  const now = new Date().toISOString();
+  const core = { customer_id: phone, customer_name: name, tier: "peak", total_credits: 1, remaining_credits: 1, price: 0, expiry_days: NO_EXPIRY_DAYS, status: "active", activated_at: now };
+  const full = { ...core, list_price: 0, sold_by: "referral", payment_method: "free", admin_note: `ชวนเพื่อนมาตี (การจอง #${bookingId})`, promo_code: "friend" };
+  let ins = await sb(`packages`, { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify(full) });
+  if (!ins.ok) ins = await sb(`packages`, { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify({ ...core, ...(/promo_code/.test(JSON.stringify(ins.body || "")) ? {} : { promo_code: "friend" }) }) }); // คอลัมน์เสริมบางตัวยังไม่มี → ลองใหม่เท่าที่จำเป็น
+  if (!ins.ok) ins = await sb(`packages`, { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify(core) });
+  return ins.ok && Array.isArray(ins.body) ? ins.body[0] : null;
+}
+// ขั้นสุดท้าย: สร้างแพ็คเกจรางวัลให้ A และ B (ทำเมื่อครบเงื่อนไขและ "จองสิทธิ์" ได้แล้ว: awaiting → rewarded)
+async function giveReferralPackages(ref, bkA, friendBk) {
+  const nameB = await friendNameOf(ref.invited_phone);
+  await sb(`customers`, { method: "POST", headers: { Prefer: "resolution=ignore-duplicates" }, body: JSON.stringify({ customer_id: ref.invited_phone, customer_name: nameB }) });
+  const pkgA = await createRewardPackage(bkA.customer_id, bkA.customer_name || "ลูกค้า", bkA.id);
+  const pkgB = pkgA ? await createRewardPackage(ref.invited_phone, nameB, bkA.id) : null;
+  if (!pkgA || !pkgB) { // สร้างแพ็คเกจไม่ครบ → ยกเลิกที่สร้างไปแล้ว คืนสถานะ awaiting (กดยืนยันการจองอีกครั้งจะลองใหม่ได้) + แจ้งแอดมิน
+    for (const p of [pkgA, pkgB]) if (p) await sb(`packages?id=eq.${p.id}`, { method: "PATCH", body: JSON.stringify({ status: "cancelled" }) });
+    await sb(`referrals?id=eq.${ref.id}`, { method: "PATCH", body: JSON.stringify({ status: "awaiting", rewarded_time: null, friend_booking_id: null }) });
+    await notifyTelegram(`⚠️ <b>ชวนเพื่อนมาตี: สร้างแพ็คเกจรางวัลไม่สำเร็จ</b>\n${esc(bkA.customer_name || "-")} (${bkA.customer_id}) ชวน ${ref.invited_phone} — ลองกดยืนยันการจองของเพื่อนอีกครั้ง หรือขายแพ็คเกจฟรีให้ด้วยมือที่แท็บ "ขายให้ลูกค้า"`);
+    return;
+  }
+  await sb(`referrals?id=eq.${ref.id}`, { method: "PATCH", body: JSON.stringify({ inviter_package_id: pkgA.id, invited_package_id: pkgB.id }) });
+  await notifyTelegram(`🎁 <b>ชวนเพื่อนมาตี — ให้แพ็คเกจฟรีแล้ว</b>\n\n👤 ผู้ชวน: ${esc(bkA.customer_name || "-")} (${bkA.customer_id})\n👫 เพื่อน: ${esc(nameB)} (${ref.invited_phone}) — จองครั้งแรกสำเร็จแล้ว (การจอง #${friendBk.id})\n🎟 คนละ 1 ชั่วโมง (60 นาที) ใช้ได้ทุกวัน ทุกเวลา ไม่มีวันหมดอายุ\n📌 จากการจอง #${bkA.id}`);
+}
+// เช็คเงื่อนไขของรายการชวนที่ "รอเพื่อน" (awaiting): การจองของ A ยืนยันแล้ว + เพื่อนมีการจองที่จ่ายเงินจริงที่ยืนยันแล้ว → ให้สิทธิ์
+async function evaluateReferral(ref) {
+  const { body: ab } = await sb(`bookings?id=eq.${ref.booking_id}&select=*`); const bkA = (ab || [])[0];
+  if (!bkA || bkA.status !== "confirmed" || (bkA.price || 0) <= 0) return;
+  const { body: fb } = await sb(`bookings?customer_id=eq.${ref.invited_phone}&status=eq.confirmed&price=gt.0&package_id=is.null&select=*&order=id.asc&limit=1`);
+  const friendBk = (fb || [])[0];
+  if (!friendBk) return;                                   // เพื่อนยังไม่เคยจองจริง → ยังไม่ให้ (A ยังใช้แพ็คเกจไม่ได้)
+  // จองสิทธิ์แบบอะตอมมิก (กันแอดมินกดยืนยันหลายครั้ง/พร้อมกันแล้วได้ 2 ชุด): awaiting → rewarded
+  const claim = await sb(`referrals?id=eq.${ref.id}&status=eq.awaiting`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ status: "rewarded", rewarded_time: new Date().toISOString(), friend_booking_id: friendBk.id }) });
+  if (!claim.ok || !Array.isArray(claim.body) || !claim.body[0]) return;
+  await giveReferralPackages(claim.body[0], bkA, friendBk);
+}
+// เรียกเมื่อมีการจองถูก "ยืนยัน" (แอดมินกดยืนยัน หรือแอดมินจองแทนแบบยืนยันเลย) — ไม่ให้การยืนยันการจองล้มถ้าส่วนนี้พัง
+async function onBookingConfirmedReferral(bk) {
+  try {
+    const { ok, body: asInviter } = await sb(`referrals?booking_id=eq.${bk.id}&select=*`);
+    if (!ok || !Array.isArray(asInviter)) return;               // ยังไม่ได้รัน SQL — ไม่ทำอะไร
+    const ref = asInviter[0];
+    if (ref && ref.status !== "rewarded" && ref.status !== "revoked") {
+      if ((bk.price || 0) <= 0) await sb(`referrals?id=eq.${ref.id}`, { method: "PATCH", body: JSON.stringify({ status: "cancelled" }) }); // การจองที่ไม่ได้จ่ายเงินจริง ไม่นับ
+      else {
+        // pending → awaiting (ถ้ารายการเคยถูกตัดทิ้งเพราะรอชำระนานแล้วมีคนจ่ายทีหลัง จะฟื้นคืนให้ ถ้าเบอร์เพื่อนยังว่าง)
+        const up = await sb(`referrals?id=eq.${ref.id}&status=in.(pending,cancelled)`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ status: "awaiting" }) });
+        if (!up.ok) await notifyTelegram(`⚠️ <b>ชวนเพื่อนมาตี: ไม่ได้ให้สิทธิ์</b>\nการจอง #${bk.id} (${esc(bk.customer_name || "-")} ${bk.customer_id}) — เบอร์เพื่อน ${ref.invited_phone} ถูกชวนไปแล้วโดยการจองอื่น`);
+        else if (up.body && up.body[0]) { await notifyTelegram(`👫 <b>ชวนเพื่อนมาตี</b>\nการจอง #${bk.id} ยืนยันแล้ว — รอเพื่อน (${ref.invited_phone}) จองครั้งแรก แล้วระบบจะให้แพ็คเกจฟรีทั้งคู่`); await evaluateReferral(up.body[0]); }
+        else if (ref.status === "awaiting") await evaluateReferral(ref);
+      }
+    }
+    if ((bk.price || 0) > 0 && !bk.package_id) {                // ฝั่งเพื่อน: นี่คือการจองที่จ่ายเงินจริงที่ยืนยันแล้ว → ปลดล็อกรายการที่รอเพื่อนคนนี้
+      const { body: asFriend } = await sb(`referrals?invited_phone=eq.${bk.customer_id}&status=eq.awaiting&select=*`);
+      for (const r of asFriend || []) await evaluateReferral(r);
+    }
+  } catch (e) { console.error("onBookingConfirmedReferral failed:", e); }
+}
+async function cancelPendingReferral(bookingId) { try { await sb(`referrals?booking_id=eq.${bookingId}&status=eq.pending`, { method: "PATCH", body: JSON.stringify({ status: "cancelled" }) }); } catch { /* no-op */ } }
+async function revokeReferralReward(bk) { // การจองที่ยืนยันแล้วและให้สิทธิ์ไปแล้ว ถูกยกเลิก → ยกเลิกแพ็คเกจรางวัลที่ "ยังไม่เคยใช้" (ที่ใช้ไปแล้วไม่ยุ่ง)
+  try {
+    const { ok, body: refs } = await sb(`referrals?or=(booking_id.eq.${bk.id},friend_booking_id.eq.${bk.id})&select=*`);
+    const ref = ok && Array.isArray(refs) ? refs[0] : null;
+    if (!ref) return;
+    if (ref.status === "awaiting" && String(ref.booking_id) === String(bk.id)) { await sb(`referrals?id=eq.${ref.id}`, { method: "PATCH", body: JSON.stringify({ status: "cancelled" }) }); return; } // การจองของ A ถูกยกเลิกก่อนเพื่อนมาจอง → ปล่อยเบอร์เพื่อน
+    if (ref.status !== "rewarded") return;
+    const notes = [];
+    for (const [who, pid] of [["ผู้ชวน", ref.inviter_package_id], ["เพื่อน", ref.invited_package_id]]) {
+      if (!pid) continue;
+      const { body: pk } = await sb(`packages?id=eq.${pid}&select=*`); const pkg = (pk || [])[0];
+      const { body: held } = await sb(`bookings?package_id=eq.${pid}&status=in.(pending,reviewing,confirmed)&select=id&limit=1`);
+      if (pkg && pkg.status === "active" && pkg.remaining_credits === pkg.total_credits && !(held && held.length)) { await sb(`packages?id=eq.${pid}`, { method: "PATCH", body: JSON.stringify({ status: "cancelled" }) }); notes.push(`${who}: ยกเลิกแพ็คเกจรางวัลแล้ว`); }
+      else notes.push(`${who}: ใช้สิทธิ์ไปแล้ว/มีการจองค้างอยู่ (คงไว้)`);
+    }
+    await sb(`referrals?id=eq.${ref.id}`, { method: "PATCH", body: JSON.stringify({ status: "revoked" }) });
+    await notifyTelegram(`↩️ <b>ชวนเพื่อนมาตี: เรียกคืนสิทธิ์</b>\nการจอง #${bk.id} (${String(ref.booking_id) === String(bk.id) ? "ของผู้ชวน" : "การจองครั้งแรกของเพื่อน"}) ถูกยกเลิกหลังให้สิทธิ์ไปแล้ว\n${notes.map(esc).join("\n")}`);
+  } catch (e) { console.error("revokeReferralReward failed:", e); }
+}
+async function withReferrals(rows) { // ใส่ข้อมูลการชวนเพื่อนให้รายการจอง (แอดมินดู) — พังก็ไม่กระทบรายการ
+  try {
+    if (!Array.isArray(rows) || !rows.length) return rows || [];
+    const ids = rows.map((r) => r.id).filter((x) => x != null);
+    const { ok, body } = await sb(`referrals?booking_id=in.(${ids.join(",")})&select=booking_id,invited_phone,status`);
+    if (!ok || !Array.isArray(body) || !body.length) return rows;
+    const m = new Map(body.map((x) => [String(x.booking_id), x]));
+    return rows.map((r) => m.has(String(r.id)) ? { ...r, referral: { invited_phone: m.get(String(r.id)).invited_phone, status: m.get(String(r.id)).status } } : r);
+  } catch { return rows; }
+}
+
 function sign(expiry) {
   return crypto.createHmac("sha256", TOKEN_SECRET).update(String(expiry)).digest("hex");
 }
-function issueToken() {
-  const expiry = Date.now() + TOKEN_TTL_MS;
+function issueToken(remember = false) {
+  const expiry = Date.now() + (remember ? REMEMBER_TTL_MS : TOKEN_TTL_MS);
   return `${expiry}.${sign(expiry)}`;
 }
 function verifyToken(token) {
@@ -227,7 +327,7 @@ export default async function handler(req, res) {
 
   if (action === "login") {
     if (String(password ?? "").trim() === String(ADMIN_PASSWORD).trim()) {
-      res.status(200).json({ ok: true, token: issueToken() });
+      res.status(200).json({ ok: true, token: issueToken(p.remember === true) }); // remember ต้องเป็น true จริงเท่านั้น (ค่าอื่น = โทเคน 12 ชั่วโมง)
     } else {
       res.status(401).json({ ok: false });
     }
@@ -243,13 +343,22 @@ export default async function handler(req, res) {
     switch (action) {
       case "queue": {
         const { body } = await sb(`bookings?status=in.(pending,reviewing)&select=*&order=booking_date.asc,hour.asc`);
-        res.status(200).json({ bookings: body || [] });
+        res.status(200).json({ bookings: await withReferrals(body || []) });
         return;
       }
       case "byDate": {
         const { date } = p;
         const { body } = await sb(`bookings?booking_date=eq.${date}&select=*&order=hour.asc`);
-        res.status(200).json({ bookings: body || [] });
+        res.status(200).json({ bookings: await withReferrals(body || []) });
+        return;
+      }
+      case "cancelReferral": {
+        // แอดมินยกเลิกรายการชวนที่ค้าง (เช่น A พิมพ์เบอร์เพื่อนผิด เพื่อนไม่มาจอง) → เบอร์เพื่อนกลับมาว่าง ผู้ชวนไม่ได้แพ็คเกจจากรายการนี้
+        const { bookingId } = p;
+        if (!bookingId) { res.status(400).json({ error: "missing bookingId" }); return; }
+        const r = await sb(`referrals?booking_id=eq.${encodeURIComponent(bookingId)}&status=in.(pending,awaiting)`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ status: "cancelled" }) });
+        if (!r.ok) { res.status(500).json({ error: "referral_failed" }); return; }
+        res.status(200).json({ ok: true, cancelled: Array.isArray(r.body) ? r.body.length : 0 });
         return;
       }
       case "listDiscounts": {
@@ -290,6 +399,11 @@ export default async function handler(req, res) {
           await sb(`bookings?id=eq.${id}`, { method: "PATCH", body: JSON.stringify({ status }) });
         }
 
+        // ชวนเพื่อนมาตี: ยืนยันการจอง → ให้แพ็คเกจฟรีแก่ผู้ชวนและเพื่อน / ยกเลิก → ปล่อยเบอร์เพื่อนหรือเรียกคืนสิทธิ์ที่ยังไม่ได้ใช้
+        if (before) {
+          if (status === "confirmed" && before.status !== "confirmed") await onBookingConfirmedReferral({ ...before, status: "confirmed" });
+          else if (status === "cancelled") { if (before.status === "confirmed") await revokeReferralReward(before); else await cancelPendingReferral(before.id); }
+        }
         if (status === "cancelled" && before?.discount_code && before.status !== "confirmed") {
           await releaseDiscountByCode(before.discount_code); // รายการที่ยังไม่เคยยืนยัน = ยังไม่ได้ใช้ส่วนลดจริง → คืนสิทธิ์ (ถ้ายืนยันไปแล้วไม่คืนอัตโนมัติ ใช้ปุ่ม "รีเซ็ต" ที่หน้า ส่วนลด)
         }
@@ -678,6 +792,7 @@ export default async function handler(req, res) {
         if (ins.error === "slot_taken") { await restoreCredits(); await restoreCoach(); res.status(409).json({ error: "slot_taken", court: ins.court || ids[0] }); return; } // มีคนจองตัดหน้าพอดี
         if (!ins.rows) { await restoreCredits(); await restoreCoach(); res.status(500).json({ error: "insert_failed" }); return; }
         ins = { ok: true, body: ins.rows };
+        if (status === "confirmed" && !pkg && !coachOrder) { for (const r of ins.body) await onBookingConfirmedReferral(r); } // จองแทนแบบชำระแล้ว นับเป็นการจองจริงของเพื่อน (ถ้ามีคนชวนอยู่)
 
         await notifyTelegram(
           `📞 <b>แอดมินจองให้ลูกค้า</b>\n\n` +
