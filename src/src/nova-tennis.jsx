@@ -1642,7 +1642,9 @@ function CheckoutPage({ booking, onCancel, onConfirm, onConfirmWithPackage, onCo
       .finally(() => { if (!cancelled) setFtChecking(false); });
     return () => { cancelled = true; };
   }, [phone, phoneOk, slot.durationMinutes, isGroup, date]);
-  const promoAvail = !isGroup && firstTimePrice != null && firstTimePrice < slot.price && !matchedPkg; // ลูกค้าใหม่มีสิทธิ์โปรจองครั้งแรก (ยังไม่ได้ตัดสินว่าจะใช้โปรหรือโค้ด)
+  // ชวนเพื่อนมาตี: ถ้ากรอกเบอร์เพื่อนครบ 10 หลักและยังไม่ถูกปฏิเสธ → การจองนี้เป็นราคาปกติ ไม่ได้ราคาโปรลูกค้าใหม่ (เซิร์ฟเวอร์ตัดสินแบบเดียวกัน)
+  const friendOn = !isGroup && !useCredit && slot.durationMinutes >= 60 && friendPhone.length === 10 && friendChk.status !== "bad";
+  const promoAvail = !isGroup && firstTimePrice != null && firstTimePrice < slot.price && !matchedPkg && !friendOn; // ลูกค้าใหม่มีสิทธิ์โปรจองครั้งแรก (ยังไม่ได้ตัดสินว่าจะใช้โปรหรือโค้ด)
   // ผลของโค้ดต่อ "ราคาปกติ" ของรายการนี้ (เซิร์ฟเวอร์คิดจากราคาปกติเช่นกัน)
   const calcDiscountOn = (d, price) => {
     if (!d) return 0;
@@ -1810,6 +1812,13 @@ function CheckoutPage({ booking, onCancel, onConfirm, onConfirmWithPackage, onCo
                 ? "ใส่เบอร์เพื่อนที่ชวนมาตี — เมื่อแอดมินยืนยันการจองนี้ และเพื่อนจองครั้งแรกสำเร็จ คุณและเพื่อนจะได้แพ็คเกจฟรีคนละ 1 ชั่วโมง (60 นาที) ใช้ได้ทุกวัน ทุกเวลา ไม่มีวันหมดอายุ • เพื่อนต้องจองครั้งแรกตั้งแต่ 60 นาทีขึ้นไป (จอง 30 นาทีไม่นับ)"
                 : "Enter your friend's number — once this booking is confirmed and your friend completes their first booking, you both get a free 1-hour (60 min) package, valid any day/time, no expiry. Your friend's first booking must be 60 minutes or more (30 minutes doesn't count)."}
             </p>
+            {firstTimePrice != null && firstTimePrice < slot.price && (
+              <p data-testid="friend-promo-note" style={{fontSize:12,fontWeight:700,lineHeight:1.6,margin:"0 0 9px",padding:"7px 10px",borderRadius:8,background:"rgba(244,126,31,.12)",color:"#B4520A"}}>
+                {lang==="th"
+                  ? `⚠️ ลูกค้าใหม่ที่ชวนเพื่อนจะจ่ายราคาปกติ ฿${slot.price.toLocaleString()} (ไม่ได้ราคาโปรจองครั้งแรก ฿${firstTimePrice.toLocaleString()}) — ถ้าไม่ชวนเพื่อน จะได้ราคาโปร`
+                  : `⚠️ New customers who bring a friend pay the regular price ฿${slot.price.toLocaleString()} (no first-booking price ฿${firstTimePrice.toLocaleString()}) — skip the friend number to get the first-booking price.`}
+              </p>
+            )}
             <input data-testid="friend-phone" inputMode="numeric" value={friendPhone} onChange={e => setFriendPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
               placeholder={lang==="th" ? "เบอร์เพื่อน 10 หลัก" : "Friend's phone (10 digits)"}
               style={{width:"100%",padding:"12px 14px",borderRadius:10,fontSize:15,background:"#fff",border:`1.5px solid ${friendChk.status==="bad" ? "#c0392b" : friendChk.status==="ok" ? "#2d7a4f" : "var(--dv)"}`,color:"var(--tx)",outline:"none"}} />
@@ -3782,6 +3791,7 @@ function AdminDashboard({ token, onLogout }) {
   const [nbCopied, setNbCopied] = useState(false);
   const [coachNames, setCoachNames] = useState(() => { try { return JSON.parse(localStorage.getItem("nova_coach_names") || "[]"); } catch { return []; } }); // ชื่อโค้ชที่เคยใช้ (ไว้เลือกเร็ว)
   const nbAutoUnit = nb.date ? getDurationPrice(Math.floor(nb.startMin / 60), new Date(nb.date + "T00:00:00"), nb.duration).price : 0;
+  const [nbFriend, setNbFriend] = useState(""); // ชวนเพื่อนมาตี (จองแทน): เบอร์เพื่อน — ไม่บังคับ
   const nbUnit = nb.price !== "" ? Number(nb.price) : nbAutoUnit; // ราคาต่อสนาม (ว่าง = ราคาปกติ)
   const nbNameOk = nb.name.trim().length >= 1 && nb.name.trim().length <= 40;
   const nbPhoneOk = /^[0-9]{10}$/.test(nb.phone);
@@ -3813,7 +3823,10 @@ function AdminDashboard({ token, onLogout }) {
     : !coachNameClean ? "กรุณาใส่ชื่อโค้ช (ลูกค้าจะเห็นชื่อนี้ในหน้า \"การจองของฉัน\")"
     : Array.from(coachNameClean).length > 30 ? "ชื่อโค้ชยาวเกิน 30 ตัวอักษร"
     : nbCoach.remaining < nbCoachUnits ? (nbCoach.remaining < 1 ? "สิทธิ์ครั้งเรียนหมดแล้ว" : `สิทธิ์ไม่พอ: เหลือ ${nbCoach.remaining} ครั้ง แต่ ${nb.duration} นาทีต้องใช้ ${nbCoachUnits} ครั้ง`) : "";
-  const nbCanSubmit = nbPhoneOk && nbNameOk && nb.courts.length > 0 && nb.date && Number.isFinite(nbUnit) && nbUnit >= 0 && !nbBusy && !pkgProblem && !coachProblem;
+  // ชวนเพื่อนมาตีใช้ได้เฉพาะ: จองสนามเดียว ≥ 60 นาที ชำระเงินจริง (ไม่ใช้แพ็คเกจ/คอร์สโค้ช/ฟรี)
+  const nbRefOk = !nbUsePkg && !nbUseCoach && nb.courts.length === 1 && nb.duration >= 60 && Number.isFinite(nbUnit) && nbUnit > 0;
+  const nbFriendBad = nbFriend !== "" && (!/^[0-9]{10}$/.test(nbFriend) || !nbRefOk || nbFriend === nb.phone);
+  const nbCanSubmit = nbPhoneOk && nbNameOk && nb.courts.length > 0 && nb.date && Number.isFinite(nbUnit) && nbUnit >= 0 && !nbBusy && !pkgProblem && !coachProblem && !nbFriendBad;
   const pickBestPkg = () => (nbPkgs.find(p => pkgCoversNb(p) && inRangeNb(p) && p.available >= nbUnits && p.tier === (nbWeekend || Math.floor(nb.startMin / 60) >= 16 ? "peak" : "offpeak"))
     || nbPkgs.find(p => pkgCoversNb(p) && inRangeNb(p) && p.available >= nbUnits) || nbPkgs[0]);
   const setNbMode = (m) => setNb(prev => {
@@ -3855,7 +3868,7 @@ function AdminDashboard({ token, onLogout }) {
         ? `👤 โค้ช: ${coachNameClean}\nตัดสิทธิ์คอร์ส C-${nbCoach.id} ${nbCoachUnits > 1 ? `${nbCoachUnits} ครั้ง (ครั้งที่ ${nbCoach.sessions_used + 1}–${nbCoach.sessions_used + nbCoachUnits}/${nbCoach.sessions}, ${nb.duration} นาที)` : `ครั้งที่ ${nbCoach.sessions_used + 1}/${nbCoach.sessions}`} (เหลือ ${nbCoach.remaining - nbCoachUnits} ครั้งหลังตัด) • ยืนยันทันที\n\nยืนยันการจอง?`
         : nbUsePkg
         ? `ตัดสิทธิ์แพ็คเกจ ${nbUnits} ครั้ง (${nbPkg.tier === "peak" ? "Peak" : "Off Peak"}) เหลือ ${nbPkg.remaining_credits - nbUnits} ครั้งหลังตัด • ยืนยันทันที${!nbPkg.expiry_date && nbPkg.expiry_days > 0 && !noExpiryPkg(nbPkg) ? `\n🗓 เริ่มนับอายุแพ็คเกจวันที่ ${nb.date} (ใช้เล่นได้ ${nbPkg.expiry_days} วัน ถึง ${addDaysIsoClient(nb.date, nbPkg.expiry_days - 1)})` : ""}\n\nยืนยันการจอง?`
-        : `ยอดรวม ฿${total.toLocaleString()} • ${nb.status === "confirmed" ? "ชำระแล้ว (ยืนยันทันที)" : "รอชำระ"}\n\nยืนยันการจอง?`));
+        : `ยอดรวม ฿${total.toLocaleString()} • ${nb.status === "confirmed" ? "ชำระแล้ว (ยืนยันทันที)" : "รอชำระ"}${nbFriend ? `\n👫 ชวนเพื่อน: ${nbFriend}` : ""}\n\nยืนยันการจอง?`));
     if (!ok) return;
     setNbBusy(true); setNbMsg(null); setNbConfirmText(null); setNbCopied(false);
     let r = null;
@@ -3864,6 +3877,7 @@ function AdminDashboard({ token, onLogout }) {
       hour: Math.floor(nb.startMin / 60), startMinute: nb.startMin % 60, durationMinutes: nb.duration, price: Math.round(nbUnit), status: nb.status,
       ...(nbUsePkg ? { packageId: nb.packageId } : {}),
       ...(nbUseCoach ? { coachOrderId: nb.coachOrderId, coachName: coachNameClean } : {}),
+      ...(nbFriend && nbRefOk ? { referralPhone: nbFriend } : {}),
     }); } catch { r = { error: "network_or_server" }; }
     setNbBusy(false);
     if (r?.ok) {
@@ -3873,10 +3887,11 @@ function AdminDashboard({ token, onLogout }) {
         setNbConfirmText(`✅ ยืนยันนัดเรียนกับโค้ช\n👤 โค้ช: ${r.coach.coachName}\n📅 ${when}\n🕐 ${minutesToLabel(nb.startMin)}–${minutesToLabel(nb.startMin + nb.duration)}\n🎾 Court ${nb.courts[0]}\n📋 ใช้สิทธิ์คอร์ส C-${r.coach.orderId} ${(r.coach.units || 1) > 1 ? `${r.coach.units} ครั้ง (ครั้งที่ ${r.coach.sessions_used - r.coach.units + 1}–${r.coach.sessions_used}/${r.coach.sessions})` : `ครั้งที่ ${r.coach.sessions_used}/${r.coach.sessions}`} (เหลือ ${r.coach.remaining} ครั้ง)\n\nตรวจสอบนัดหมายได้ที่เว็บ NOVA Tennis → เมนู "การจองของฉัน"`);
         setCoachNames(list => { const next = [r.coach.coachName, ...list.filter(n => n !== r.coach.coachName)].slice(0, 8); try { localStorage.setItem("nova_coach_names", JSON.stringify(next)); } catch { /* no-op */ } return next; });
       }
-      setNb(prev => ({ ...prev, phone: "", name: "", price: "", packageId: "", coachOrderId: "" })); setNbInfo(null);
+      setNb(prev => ({ ...prev, phone: "", name: "", price: "", packageId: "", coachOrderId: "" })); setNbInfo(null); setNbFriend("");
       loadBookings(); loadQueue();
     } else {
-      setNbMsg({ ok: false, text: r?.error === "slot_taken" ? `❌ ช่วงเวลานี้มีคนจองแล้ว (Court ${r.court}) — ดูที่แท็บตารางว่าง`
+      setNbMsg({ ok: false, text: r?.error === "referral_invalid" ? `❌ ชวนเพื่อนไม่ได้: ${r.reason === "one_court" ? "จองแทนแบบชวนเพื่อนใช้ได้กับ 1 สนามเท่านั้น" : referralReasonMsg(r.reason, "th")} — แก้เบอร์เพื่อนหรือลบออกแล้วบันทึกใหม่`
+        : r?.error === "slot_taken" ? `❌ ช่วงเวลานี้มีคนจองแล้ว (Court ${r.court}) — ดูที่แท็บตารางว่าง`
         : r?.error === "package_no_credits" ? `❌ สิทธิ์แพ็คเกจไม่พอ (ต้องใช้ ${r.needed} ครั้ง ใช้ได้ ${r.available} ครั้ง — ไม่นับสิทธิ์ที่ลูกค้าจองค้างรอยืนยัน)`
         : r?.error === "package_wrong_tier" ? "❌ แพ็คเกจนี้ใช้กับช่วงเวลานี้ไม่ได้ (แพ็ค Off Peak: จ.–ศ. ก่อน 16:00 ทุกชั่วโมงที่จอง)"
         : r?.error === "package_duration" ? "❌ แพ็คเกจจองได้เฉพาะ 60 หรือ 120 นาที"
@@ -4817,6 +4832,16 @@ const refTag = (b) => { // ชวนเพื่อนมาตี: ป้าย
                         style={{flex:1,padding:"10px 6px",borderRadius:8,border:`2px solid ${nb.status === v ? "var(--or)" : "var(--dv)"}`,background:nb.status === v ? "var(--or-bg)" : "#fff",color:nb.status === v ? "var(--or)" : "var(--mu)",fontWeight:700,fontSize:12.5,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif"}}>{label}</button>
                     ))}
                   </div>
+                </div>
+                <div data-testid="nb-friend-box" style={{padding:"11px 12px",borderRadius:10,border:"1.5px solid rgba(94,151,174,.55)",background:"rgba(94,151,174,.09)"}}>
+                  <label style={{fontSize:12.5,fontWeight:700,color:"var(--br)",display:"block",marginBottom:6}}>👫 ชวนเพื่อนมาตี (ไม่บังคับ) — เบอร์เพื่อน</label>
+                  <input data-testid="nb-friend" type="tel" inputMode="numeric" maxLength={10} value={nbFriend} onChange={e => setNbFriend(e.target.value.replace(/\D/g, "").slice(0, 10))} placeholder="0XXXXXXXXX"
+                    style={{width:"100%",padding:"11px 12px",borderRadius:8,border:`1.5px solid ${nbFriendBad ? "#c0392b" : "var(--dv)"}`,fontSize:15,outline:"none"}} />
+                  <p style={{fontSize:11.5,color:nbFriendBad ? "#c0392b" : "var(--mu)",marginTop:6,lineHeight:1.6}}>
+                    {nbFriendBad
+                      ? (!nbRefOk ? "ชวนเพื่อนใช้ได้กับการจอง 1 สนาม ตั้งแต่ 60 นาที และต้องมียอดชำระ (ไม่ใช้แพ็คเกจ/คอร์สโค้ช)" : nbFriend === nb.phone ? "ใส่เบอร์ของลูกค้าเองไม่ได้" : "เบอร์ต้องเป็นเลข 10 หลัก")
+                      : "เพื่อนต้องเป็นเบอร์ใหม่ที่ยังไม่เคยจอง/มีแพ็คเกจ/ถูกชวน • เมื่อการจองนี้ยืนยัน และเพื่อนจองครั้งแรกสำเร็จ ทั้งสองคนได้แพ็คเกจฟรี 60 นาที • ระบบจะตรวจเบอร์ตอนกดบันทึก"}
+                  </p>
                 </div>
                   </>
                 )}
