@@ -80,7 +80,7 @@ async function giveReferralPackages(ref, bkA, friendBk) {
 async function evaluateReferral(ref) {
   const { body: ab } = await sb(`bookings?id=eq.${ref.booking_id}&select=*`); const bkA = (ab || [])[0];
   if (!bkA || bkA.status !== "confirmed" || (bkA.price || 0) <= 0) return;
-  const { body: fb } = await sb(`bookings?customer_id=eq.${ref.invited_phone}&status=eq.confirmed&price=gt.0&package_id=is.null&select=*&order=id.asc&limit=1`);
+  const { body: fb } = await sb(`bookings?customer_id=eq.${ref.invited_phone}&status=eq.confirmed&price=gt.0&duration_minutes=gte.60&package_id=is.null&select=*&order=id.asc&limit=1`);
   const friendBk = (fb || [])[0];
   if (!friendBk) return;                                   // เพื่อนยังไม่เคยจองจริง → ยังไม่ให้ (A ยังใช้แพ็คเกจไม่ได้)
   // จองสิทธิ์แบบอะตอมมิก (กันแอดมินกดยืนยันหลายครั้ง/พร้อมกันแล้วได้ 2 ชุด): awaiting → rewarded
@@ -100,11 +100,11 @@ async function onBookingConfirmedReferral(bk) {
         // pending → awaiting (ถ้ารายการเคยถูกตัดทิ้งเพราะรอชำระนานแล้วมีคนจ่ายทีหลัง จะฟื้นคืนให้ ถ้าเบอร์เพื่อนยังว่าง)
         const up = await sb(`referrals?id=eq.${ref.id}&status=in.(pending,cancelled)`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ status: "awaiting" }) });
         if (!up.ok) await notifyTelegram(`⚠️ <b>ชวนเพื่อนมาตี: ไม่ได้ให้สิทธิ์</b>\nการจอง #${bk.id} (${esc(bk.customer_name || "-")} ${bk.customer_id}) — เบอร์เพื่อน ${ref.invited_phone} ถูกชวนไปแล้วโดยการจองอื่น`);
-        else if (up.body && up.body[0]) { await notifyTelegram(`👫 <b>ชวนเพื่อนมาตี</b>\nการจอง #${bk.id} ยืนยันแล้ว — รอเพื่อน (${ref.invited_phone}) จองครั้งแรก แล้วระบบจะให้แพ็คเกจฟรีทั้งคู่`); await evaluateReferral(up.body[0]); }
+        else if (up.body && up.body[0]) { await notifyTelegram(`👫 <b>ชวนเพื่อนมาตี</b>\nการจอง #${bk.id} ยืนยันแล้ว — รอเพื่อน (${ref.invited_phone}) จองครั้งแรกตั้งแต่ 60 นาทีขึ้นไป (30 นาทีไม่นับ) แล้วระบบจะให้แพ็คเกจฟรีทั้งคู่`); await evaluateReferral(up.body[0]); }
         else if (ref.status === "awaiting") await evaluateReferral(ref);
       }
     }
-    if ((bk.price || 0) > 0 && !bk.package_id) {                // ฝั่งเพื่อน: นี่คือการจองที่จ่ายเงินจริงที่ยืนยันแล้ว → ปลดล็อกรายการที่รอเพื่อนคนนี้
+    if ((bk.price || 0) > 0 && !bk.package_id && (bk.duration_minutes || 60) >= 60) {   // ฝั่งเพื่อน: นี่คือการจองครั้งแรกที่จ่ายเงินจริง ตั้งแต่ 60 นาที (30 นาทีไม่นับ) และแอดมินยืนยันแล้ว → ปลดล็อกรายการที่รอเพื่อนคนนี้
       const { body: asFriend } = await sb(`referrals?invited_phone=eq.${bk.customer_id}&status=eq.awaiting&select=*`);
       for (const r of asFriend || []) await evaluateReferral(r);
     }
