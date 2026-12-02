@@ -433,7 +433,7 @@ async function isFirstTimeCustomer(customerId) {
 const REFERRAL = { minDurationMinutes: 60, holdMinutes: 30 };
 // รายการชวนของ "เบอร์เพื่อน" ที่ยังนับอยู่ = rewarded หรือ pending ที่การจองของผู้ชวนยังมีชีวิต
 // pending ที่การจองถูกยกเลิก/ค้างรอชำระเกิน holdMinutes = ทิ้งแล้ว → ปล่อยเบอร์เพื่อนคืน (ตั้งเป็น cancelled) ไม่ให้เบอร์เพื่อนถูกล็อกค้างตลอดไป
-async function activeReferralsFor(invitedPhone) {
+async function activeReferralsFor(invitedPhone, ownerInviter = null) { // ownerInviter = เบอร์คนที่กำลังจะชวน: ถ้าแถวค้างเป็น "ความพยายามก่อนหน้าของเขาเอง" ที่การจองยังรอชำระ (pending) → ปล่อยให้ชวนเบอร์เดิมใหม่ได้ทันที
   const { ok, body } = await sb(`referrals?invited_phone=eq.${invitedPhone}&status=in.(pending,awaiting,rewarded)&select=*`);
   if (!ok || !Array.isArray(body)) return null; // ยังไม่มีตาราง (ยังไม่ได้รัน SQL)
   const live = [];
@@ -444,7 +444,7 @@ async function activeReferralsFor(invitedPhone) {
     else {
       const { body: bk } = await sb(`bookings?id=eq.${r.booking_id}&select=status,created_time`);
       const b = (bk || [])[0];
-      stale = !b || b.status === "cancelled" || (b.status === "pending" && Date.now() - new Date(b.created_time).getTime() > REFERRAL.holdMinutes * 60 * 1000);
+      stale = !b || b.status === "cancelled" || (b.status === "pending" && (Date.now() - new Date(b.created_time).getTime() > REFERRAL.holdMinutes * 60 * 1000 || (ownerInviter && r.inviter_phone === ownerInviter)));
     }
     if (stale) await sb(`referrals?id=eq.${r.id}&status=eq.pending`, { method: "PATCH", body: JSON.stringify({ status: "cancelled" }) });
     else live.push(r);
@@ -456,7 +456,7 @@ async function validateReferral(inviterPhone, friendPhone, durationMinutes) {
   if (!/^[0-9]{10}$/.test(friendPhone || "")) return { ok: false, reason: "bad_format" };
   if (friendPhone === inviterPhone) return { ok: false, reason: "self" };
   if (durationMinutes != null && durationMinutes < REFERRAL.minDurationMinutes) return { ok: false, reason: "too_short" };
-  const live = await activeReferralsFor(friendPhone);
+  const live = await activeReferralsFor(friendPhone, inviterPhone);
   if (live === null) return { ok: false, reason: "not_ready" };
   if (live.length) return { ok: false, reason: "friend_not_eligible" };
   if (!(await isFirstTimeCustomer(friendPhone))) return { ok: false, reason: "friend_not_eligible" };
