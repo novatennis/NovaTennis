@@ -6,13 +6,24 @@ import { useState, useEffect, useRef, Fragment } from "react";
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
 const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
+// เรียก API ของเรา: มีเวลาหมดอายุ (25 วินาที) กันหน้าเว็บค้างรอไม่รู้จบเมื่อสัญญาณไม่ดี/เซิร์ฟเวอร์ตอบช้า
+// ตอบกลับไม่ใช่ JSON (เช่นหน้า error ของ Vercel ตอนหมดเวลา) หรือหมดเวลา → โยน error ที่มี code ("server"/"bad_response"/"timeout") ให้ตัวเรียกจัดการ
+const apiTimeoutMs = () => { try { return Number(window.__apiTimeoutMs) || 25000; } catch { return 25000; } };
 async function callBookingAction(action, payload) {
-  const res = await fetch("/api/booking-actions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, session: loadLineSession()?.token, ...payload }),
-  });
-  return res.json();
+  const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), apiTimeoutMs());
+  try {
+    const res = await fetch("/api/booking-actions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, session: loadLineSession()?.token, ...payload }),
+      signal: ctrl.signal,
+    });
+    try { return await res.json(); }
+    catch (e) { if (e && e.name === "AbortError") throw e; throw Object.assign(new Error("bad_response"), { code: res.status >= 500 ? "server" : "bad_response", http: res.status }); }
+  } catch (e) {
+    if (e && e.name === "AbortError") throw Object.assign(new Error("timeout"), { code: "timeout" });
+    throw e;
+  } finally { clearTimeout(timer); }
 }
 
 // ─── ล็อกอิน LINE: ลองซ้ำเมื่อเชื่อมต่อช้า/ขัดข้องชั่วคราว (code ของ LINE ใช้ได้ครั้งเดียว แต่เซิร์ฟเวอร์คืนผลเดิมให้ถ้าส่ง code เดิมซ้ำ) ───
@@ -84,6 +95,47 @@ const maskPhone = (p) => (/^[0-9]{10}$/.test(p || "") ? `${p.slice(0, 3)}-xxx-${
 const isFriendPkg = (p) => !!p && p.promo_code === "friend";        // แพ็คเกจรางวัล "ชวนเพื่อนมาตี"
 const noExpiryPkg = (p) => !!p && Number(p.expiry_days) >= 36500;  // ไม่มีวันหมดอายุ (เก็บเป็น 36500 วัน ≈ 100 ปี)
 
+// ─── แนบสลิป: ตัวช่วยกันค้าง/ลองซ้ำ/ข้อความบอกสาเหตุ ──────────────────────────────────────────────
+const SLIP_TRANSIENT = ["network", "timeout", "server", "bad_response", "internal error"]; // ปัญหาชั่วคราว → ลองซ้ำให้เอง
+async function slipCall(action, payload, key) {
+  let code = "unknown";
+  for (let i = 0; i < 3; i++) {
+    if (i) await new Promise(r => setTimeout(r, i === 1 ? 1200 : 2500));
+    let r;
+    try { r = await callBookingAction(action, payload); } catch (e) { r = { error: e?.code || "network" }; }
+    if (r && r[key]) return r[key];
+    code = (r && r.error) || "unknown";
+    if (!SLIP_TRANSIENT.includes(code)) break; // เช่น ถูกยกเลิกแล้ว/ไม่พบรายการ/ต้องล็อกอินใหม่ — ลองซ้ำไม่ช่วย
+  }
+  return { _error: code };
+}
+// ย่อรูปสลิปก่อนส่ง: รูปจากมือถือมักใหญ่ 3–8 MB (ส่งช้า/หลุดบ่อยบนเน็ตมือถือ) → ย่อด้านยาวสุดไม่เกิน 1600px แล้วบีบเป็น JPEG (~200–400 KB) ยังอ่านตัวเลข/ชื่อบนสลิปได้ชัด
+// ถ้าย่อไม่ได้ (เช่นเครื่องเปิดไฟล์ชนิดนั้นไม่ได้) หรือย่อแล้วไม่เล็กลง → ใช้ไฟล์เดิม
+async function prepareSlipImage(file) {
+  try {
+    if (!file || typeof document === "undefined") return file;
+    const t = String(file.type || "").toLowerCase();
+    if (t && !t.startsWith("image/")) return file;
+    if (t === "image/gif") return file;
+    if (file.size < 450 * 1024 && t === "image/jpeg") return file;
+    const url = URL.createObjectURL(file);
+    let img;
+    try {
+      img = await new Promise((resolve, reject) => { const im = new Image(); const to = setTimeout(() => reject(new Error("decode_timeout")), 8000); im.onload = () => { clearTimeout(to); resolve(im); }; im.onerror = () => { clearTimeout(to); reject(new Error("decode_failed")); }; im.src = url; });
+    } finally { URL.revokeObjectURL(url); }
+    const w0 = img.naturalWidth || img.width, h0 = img.naturalHeight || img.height;
+    if (!w0 || !h0) return file;
+    const scale = Math.min(1, 1600 / Math.max(w0, h0));
+    const cv = document.createElement("canvas"); cv.width = Math.round(w0 * scale); cv.height = Math.round(h0 * scale);
+    const ctx = cv.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cv.width, cv.height); ctx.drawImage(img, 0, 0, cv.width, cv.height);
+    const blob = await new Promise(res => cv.toBlob(res, "image/jpeg", 0.82));
+    if (!blob || blob.size >= file.size) return file;
+    return new File([blob], "slip.jpg", { type: "image/jpeg" });
+  } catch { return file; }
+}
+// รูปใหญ่: ลองไฟล์ .webp (เล็กกว่าเดิมหลายเท่า) ก่อน — ถ้ายังไม่ได้อัปโหลดไฟล์ .webp ขึ้นเว็บ จะถอยกลับไปใช้ .png เดิมเองโดยไม่พัง
+const webpFirst = (png) => ({ src: png.replace(/\.png$/, ".webp"), onError: (e) => { e.currentTarget.onerror = null; e.currentTarget.src = png; } });
+
 const db = {
   // ดึงเวลาที่ถูกจองแล้ว ผ่านเซิร์ฟเวอร์ (ไม่เปิดตารางให้เบราว์เซอร์อ่านตรง)
   async getBookings(date, courtId) {
@@ -132,13 +184,10 @@ const db = {
     if (r?.error || !r?.order) return { error: r?.error || "failed" };
     return { order: r.order, linePushed: !!r.linePushed };
   },
-  async updateCoachSlip(orderId, slipUrl) { const r = await callBookingAction("updateCoachSlip", { orderId, slipUrl }); return r?.order || null; },
+  async updateCoachSlip(orderId, slipUrl) { return slipCall("updateCoachSlip", { orderId, slipUrl }, "order"); },
   async cancelCoachOrder(orderId) { const r = await callBookingAction("cancelCoachOrder", { orderId }); return !!r?.ok; },
   async myCoachOrders() { const r = await callBookingAction("myCoachOrders", {}); return Array.isArray(r?.orders) ? r.orders : []; },
-  async updatePackageSlip(id, slipUrl) {
-    const result = await callBookingAction("updatePackageSlip", { packageId: id, slipUrl });
-    return result?.package || null;
-  },
+  async updatePackageSlip(id, slipUrl) { return slipCall("updatePackageSlip", { packageId: id, slipUrl }, "package"); },
   async cancelPendingPackage(id) {
     await callBookingAction("cancelPendingPackage", { packageId: id });
   },
@@ -154,11 +203,8 @@ const db = {
     const result = await callBookingAction("checkFirstTime", { phone, bookingDate });
     return result?.eligible ? result.price : null; // null = ไม่เข้าเงื่อนไข
   },
-  async updateSlip(id, slipUrl) {
-    const result = await callBookingAction("updateSlip", { bookingId: id, slipUrl });
-    if (result?.error === "slot_taken_late") return { _error: "slot_taken_late" }; // หมดเวลาชำระ และช่วงเวลานี้ถูกคนอื่นจองไปแล้ว
-    return result?.booking || null; // null = อัปเดตไม่สำเร็จ (ไม่เจอแถวที่ตรงเงื่อนไข)
-  },
+  // บันทึกสลิปกับรายการ: คืนแถวที่อัปเดต (สำเร็จ) หรือ { _error: รหัสสาเหตุ } — ลองซ้ำเองสูงสุด 3 ครั้งเมื่อเป็นปัญหาชั่วคราว (เซิร์ฟเวอร์ทำซ้ำได้ปลอดภัย: ไม่แจ้งแอดมินซ้ำ ไม่ย้อนสถานะ)
+  async updateSlip(id, slipUrl) { return slipCall("updateSlip", { bookingId: id, slipUrl }, "booking"); },
   async cancelPending(id) {
     await callBookingAction("cancelPending", { bookingId: id });
   },
@@ -172,7 +218,7 @@ const db = {
     return bookings || [];
   },
   // อัปโหลดไฟล์สลิปขึ้น Supabase Storage โดยตรง (คนละระบบสิทธิ์กับตารางข้อมูล ไม่กระทบความปลอดภัยของข้อมูลลูกค้า)
-  // คืนค่า: ลิงก์ (สำเร็จ) / { error: "bad_type" | "too_big" } (ไฟล์ไม่ผ่านเงื่อนไข) / null (อัปโหลดไม่สำเร็จ)
+  // คืนค่า: ลิงก์ (สำเร็จ) / { error: "bad_type" | "too_big" } (ไฟล์ไม่ผ่านเงื่อนไข) / { error: "upload_failed", http } (อัปโหลดไม่สำเร็จ: http 0 = เครือข่ายหลุด, -1 = หมดเวลา)
   async uploadSlip(file, bookingId) {
     const EXT_BY_TYPE = { "image/jpeg": "jpg", "image/jpg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic", "image/heif": "heif", "image/gif": "gif" };
     const mime = String(file?.type || "").toLowerCase();
@@ -183,21 +229,45 @@ const db = {
     const contentType = mime || `image/${ext === "jpg" ? "jpeg" : ext}`;
     if (file.size > 8 * 1024 * 1024) return { error: "too_big" };
     const path = `slips/${bookingId}_${Date.now()}.${ext}`;
-    try {
-      const res = await fetch(`${SUPABASE_URL}/storage/v1/object/slips/${path}`, {
-        method: "POST",
-        headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}`, "Content-Type": contentType },
-        body: file,
-      });
-      if (!res.ok) return null;
-    } catch { return null; }
-    return `${SUPABASE_URL}/storage/v1/object/public/slips/${path}`;
+    const upTimeout = (() => { try { return Number(window.__uploadTimeoutMs) || 60000; } catch { return 60000; } })();
+    let http = 0;
+    for (let attempt = 0; attempt < 2; attempt++) {   // ลอง 2 ครั้ง (เฉพาะเครือข่ายหลุด/หมดเวลา/เซิร์ฟเวอร์ 5xx) — ใช้ชื่อไฟล์เดิม
+      if (attempt) await new Promise(r => setTimeout(r, 1500));
+      const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), upTimeout);
+      try {
+        const res = await fetch(`${SUPABASE_URL}/storage/v1/object/slips/${path}`, {
+          method: "POST",
+          headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}`, "Content-Type": contentType },
+          body: file, signal: ctrl.signal,
+        });
+        clearTimeout(timer);
+        if (res.ok) return `${SUPABASE_URL}/storage/v1/object/public/slips/${path}`;
+        http = res.status;
+        if (attempt > 0 && (res.status === 400 || res.status === 409)) return `${SUPABASE_URL}/storage/v1/object/public/slips/${path}`; // รอบแรกอัปโหลดสำเร็จแต่เราไม่ได้รับคำตอบ → รอบสองเจอไฟล์ชื่อเดิมซ้ำ = ถือว่าอัปโหลดแล้ว
+        if (res.status < 500 && res.status !== 408 && res.status !== 429) break;   // ผิดที่ฝั่งเรา (สิทธิ์/ขนาด/ชนิดไฟล์) ลองซ้ำไม่ช่วย
+      } catch (e) { clearTimeout(timer); http = e && e.name === "AbortError" ? -1 : 0; }
+    }
+    return { error: "upload_failed", http };
   },
 };
 
 const uploadFailMsg = (up, lang) => (up?.error === "bad_type" ? (lang==="th" ? "กรุณาแนบรูปภาพสลิป (JPG, PNG, WEBP, HEIC)" : "Please attach an image of your slip (JPG, PNG, WEBP, HEIC).")
   : up?.error === "too_big" ? (lang==="th" ? "ไฟล์ใหญ่เกิน 8 MB กรุณาเลือกรูปที่เล็กกว่านี้" : "The file is larger than 8 MB. Please choose a smaller image.")
-  : (lang==="th" ? "อัปโหลดสลิปไม่สำเร็จ กรุณาลองใหม่อีกครั้ง" : "Slip upload failed. Please try again."));
+  : up?.error === "upload_failed" && (up.http === 0 || up.http === -1) ? (lang==="th" ? `สัญญาณอินเทอร์เน็ตไม่เสถียร อัปโหลดสลิปไม่สำเร็จ กรุณาลองกดส่งอีกครั้ง (รหัส U${up.http === -1 ? "T" : "N"})` : `Unstable connection — slip upload failed. Please try again (code U${up.http === -1 ? "T" : "N"}).`)
+  : up?.error === "upload_failed" && up.http === 413 ? (lang==="th" ? "ไฟล์ใหญ่เกินไป กรุณาเลือกรูปที่เล็กกว่านี้ (รหัส U413)" : "The file is too large. Please choose a smaller image (code U413).")
+  : (lang==="th" ? `อัปโหลดสลิปไม่สำเร็จ กรุณาลองใหม่อีกครั้ง หรือติดต่อร้านโดยตรง${up?.http ? ` (รหัส U${up.http})` : ""}` : `Slip upload failed. Please try again or contact us${up?.http ? ` (code U${up.http})` : ""}.`));
+// ข้อความเมื่อ "บันทึกสลิปกับรายการ" ไม่สำเร็จ — บอกสาเหตุ + รหัส (ลูกค้าส่งภาพหน้าจอมาให้เราไล่หาสาเหตุได้ทันที)
+const slipSubmitMsg = (code, lang) => {
+  const th = lang === "th"; const tail = ` (${th ? "รหัส" : "code"} ${code || "unknown"})`;
+  const acct = accountErrMsg(code, lang);
+  if (acct) return acct + (th ? "\n\nรูปสลิปของคุณอัปโหลดไว้แล้ว หลังเข้าสู่ระบบ ให้เปิดรายการจองจาก 'การจองของฉัน' แล้วกดส่งสลิปอีกครั้ง" : "\n\nYour slip image is already uploaded. After signing in, open the booking from 'My bookings' and submit again.") + tail;
+  if (code === "network" || code === "timeout") return (th ? "สัญญาณอินเทอร์เน็ตไม่เสถียร ส่งสลิปไม่สำเร็จ\n\nรูปสลิปอัปโหลดไว้แล้ว กรุณากดส่งอีกครั้ง หรือดูที่เมนู 'การจองของฉัน' ก่อนส่งซ้ำ (ระบบอาจรับสลิปไว้แล้ว)" : "Unstable connection — the slip wasn't submitted.\n\nYour image is already uploaded. Please tap submit again, or check 'My bookings' first (we may have received it).") + tail;
+  if (code === "server" || code === "bad_response" || code === "internal error") return (th ? `ระบบขัดข้องชั่วคราว ส่งสลิปไม่สำเร็จ\n\nรูปสลิปอัปโหลดไว้แล้ว กรุณารอสักครู่แล้วกดส่งอีกครั้ง หรือติดต่อร้านโดยตรง ${ADMIN_CONTACT_PHONE}` : `Temporary system problem — the slip wasn't submitted.\n\nYour image is already uploaded. Please try again shortly or contact us ${ADMIN_CONTACT_PHONE}.`) + tail;
+  if (code === "booking_cancelled") return (th ? `รายการนี้ถูกยกเลิกแล้ว (เช่นหมดเวลาชำระเงิน) จึงแนบสลิปไม่ได้\n\nหากท่านโอนเงินไปแล้ว กรุณาติดต่อร้านพร้อมสลิป ${ADMIN_CONTACT_PHONE}` : `This order was cancelled (for example, payment time ran out), so a slip can't be attached.\n\nIf you've already paid, please contact us with your slip: ${ADMIN_CONTACT_PHONE}`) + tail;
+  if (code === "not_found") return (th ? "ไม่พบรายการนี้ในบัญชีของคุณ กรุณาตรวจที่เมนู 'การจองของฉัน' หรือติดต่อร้านโดยตรง" : "We couldn't find this order in your account. Please check 'My bookings' or contact us.") + tail;
+  if (code === "invalid_slip_url") return (th ? `ระบบรับรูปสลิปนี้ไม่ได้ กรุณาติดต่อร้านโดยตรง ${ADMIN_CONTACT_PHONE} พร้อมแจ้งรหัสด้านล่าง` : `The system couldn't accept this slip. Please contact us ${ADMIN_CONTACT_PHONE} and quote the code below.`) + tail;
+  return (th ? "ส่งสลิปไม่สำเร็จ กรุณาลองใหม่อีกครั้ง หรือติดต่อร้านโดยตรง" : "Failed to submit slip. Please try again or contact us directly.") + tail;
+};
 
 // ─── โทเคนแอดมิน: "จดจำอุปกรณ์นี้" เก็บใน localStorage (30 วัน) / ไม่จดจำ = sessionStorage (ปิดแท็บแล้วหาย) ───
 const ADMIN_TOKEN_KEY = "nova_admin_token";
@@ -632,7 +702,7 @@ const T = {
 };
 
 function NovaLogo({ width }) {
-  return <img src="/nova-logo.png" alt="NOVA Tennis" style={{ width, height: "auto", display: "block", margin: "0 auto" }} />;
+  return <img {...webpFirst("/nova-logo.png")} alt="NOVA Tennis" decoding="async" style={{ width, height: "auto", display: "block", margin: "0 auto" }} />;
 }
 
 // เบราว์เซอร์ในแอป Facebook / Instagram / TikTok เปิดแอป LINE ให้ไม่ได้ ลูกค้าจะเจอหน้าล็อกอินด้วยอีเมลเสมอ → แนะนำให้เปิดใน Chrome/Safari ก่อน (Android มีปุ่มเปิด Chrome ให้, ทุกเครื่องคัดลอกลิงก์ได้)
@@ -997,7 +1067,7 @@ function HomePage({ goBook, goPackage, goCoach, lang="th" }) {
       <div style={{background:"linear-gradient(160deg,#fff 0%,var(--cr) 55%,var(--cr2) 100%)",padding:"36px 24px 0",textAlign:"center"}}>
         <NovaLogo width={180} />
         <p style={{color:"var(--mu)",fontSize:13.5,margin:"8px 0 16px"}}>{lang==="th"?"สนามออโต้เทนนิสในร่ม • ระบบปรับอากาศ • พร้อมรองรับทุกระดับ":"Indoor auto Tennis • Air Conditioned • All Levels Welcome"}</p>
-        <img src="/court-photo.png" alt="NOVA Tennis Court" style={{width:"100%",maxWidth:520,borderRadius:16,boxShadow:"0 8px 30px rgba(102,57,36,.18)",display:"block",margin:"0 auto"}} />
+        <img {...webpFirst("/court-photo.png")} alt="NOVA Tennis Court" decoding="async" style={{width:"100%",maxWidth:520,borderRadius:16,boxShadow:"0 8px 30px rgba(102,57,36,.18)",display:"block",margin:"0 auto"}} />
         <div style={{height:16}} />
       </div>
 
@@ -1352,7 +1422,7 @@ function BookingPage({ onProceed, lang="th" }) {
             return (
               <button key={c.courtId} onClick={() => toggleCourt(c)} style={{position:"relative",padding:0,borderRadius:"var(--r)",border:`2px solid ${sel?"var(--or)":"var(--dv)"}`,background:"#fff",cursor:"pointer",textAlign:"center",boxShadow:sel?"0 2px 12px rgba(244,126,31,.18)":"var(--sh)",overflow:"hidden"}}>
                 {sel && <span style={{position:"absolute",top:6,right:6,zIndex:1,width:22,height:22,borderRadius:"50%",background:"var(--or)",color:"#fff",fontSize:13,fontWeight:800,display:"flex",alignItems:"center",justifyContent:"center"}}>✓</span>}
-                <img src={c.photo} alt={c.courtName} style={{width:"100%",height:90,objectFit:"cover",display:"block"}} />
+                <img {...webpFirst(c.photo)} alt={c.courtName} loading="lazy" decoding="async" style={{width:"100%",height:90,objectFit:"cover",display:"block"}} />
                 <div style={{padding:"10px 8px 12px"}}>
                   <p style={{fontWeight:700,color:sel?"var(--or)":"var(--br)",fontSize:15}}>{c.courtName}</p>
                   <p style={{fontSize:11,color:"var(--mu)",marginTop:4}}>{lang==="th"?c.descTh:c.descEn}</p>
@@ -1854,11 +1924,13 @@ function PaymentPage({ booking, customer, onDone, lang="th", resumeBooking, onCr
   };
 
   const handleUpload = async () => {
-    if (!slip || !bookingId) return;
+    if (!slip || !bookingId || uploading) return;
     setUploading(true);
-    const up = await db.uploadSlip(slip, bookingId);
+    try {   // try/finally: ไม่ว่าจะล้มเหลวแบบไหน ปุ่มต้องกลับมากดได้ ไม่ค้างที่ "กำลังส่ง..."
+    const slipFile = await prepareSlipImage(slip);
+    const up = await db.uploadSlip(slipFile, bookingId);
     const url = typeof up === "string" ? up : null;
-    if (!url) { alert(uploadFailMsg(up, lang)); setUploading(false); return; }
+    if (!url) { alert(uploadFailMsg(up, lang)); return; }
     if (url) {
       const updated = await db.updateSlip(bookingId, url);
       if (updated?._error === "slot_taken_late") {
@@ -1870,17 +1942,17 @@ function PaymentPage({ booking, customer, onDone, lang="th", resumeBooking, onCr
         onStartOver?.();
         return;
       }
-      if (!updated) {
-        // อัปเดตสถานะไม่สำเร็จจริง — ไม่ถือว่าส่งสลิปสำเร็จ ไม่แจ้งเตือนแอดมิน ให้ลูกค้าลองใหม่
-        setUploading(false);
-        alert(lang==="th" ? "ส่งสลิปไม่สำเร็จ กรุณาลองใหม่อีกครั้ง หรือติดต่อร้านโดยตรง" : "Failed to submit slip. Please try again or contact us directly.");
+      if (!updated || updated._error) {
+        // อัปเดตสถานะไม่สำเร็จจริง — ไม่ถือว่าส่งสลิปสำเร็จ ไม่แจ้งเตือนแอดมิน บอกสาเหตุ+รหัส ให้ลูกค้าลองใหม่
+        alert(slipSubmitMsg(updated?._error, lang));
         return;
       }
       setUploaded(true);
       trackFb("Purchase", { value: serverPrice ?? clientPrice, currency: "THB", content_name: isGroup ? "court_booking_2courts" : "court_booking" });
       // การแจ้งเตือน Telegram ถึงแอดมินทำที่เซิร์ฟเวอร์ตอนบันทึกสลิปสำเร็จ (api/booking-actions.js) ไม่ได้ให้หน้าเว็บส่งข้อมูลเอง
     }
-    setUploading(false);
+    } catch (e) { alert(slipSubmitMsg(e?.code || "network", lang)); }
+    finally { setUploading(false); }
   };
 
   return (
@@ -2371,23 +2443,20 @@ function PackagePaymentView({ pkg, lang="th", onDone, onBack, resumed=false }) {
   };
 
   const handleUpload = async () => {
-    if (!slip) return;
+    if (!slip || uploading) return;
     setUploading(true);
-    const up = await db.uploadSlip(slip, `pkg_${pkg.id}`);
-    const url = typeof up === "string" ? up : null;
-    if (!url) { alert(uploadFailMsg(up, lang)); setUploading(false); return; }
-    if (url) {
+    try {
+      const slipFile = await prepareSlipImage(slip);
+      const up = await db.uploadSlip(slipFile, `pkg_${pkg.id}`);
+      const url = typeof up === "string" ? up : null;
+      if (!url) { alert(uploadFailMsg(up, lang)); return; }
       const updated = await db.updatePackageSlip(pkg.id, url);
-      if (!updated) {
-        setUploading(false);
-        alert(lang==="th" ? "ส่งสลิปไม่สำเร็จ กรุณาลองใหม่อีกครั้ง หรือติดต่อร้านโดยตรง" : "Failed to submit slip. Please try again or contact us directly.");
-        return;
-      }
+      if (!updated || updated._error) { alert(slipSubmitMsg(updated?._error, lang)); return; }
       setUploaded(true);
       trackFb("Purchase", { value: pkg.price, currency: "THB", content_name: "package" });
       // การแจ้งเตือน Telegram ถึงแอดมินทำที่เซิร์ฟเวอร์ตอนบันทึกสลิปสำเร็จ (api/booking-actions.js)
-    }
-    setUploading(false);
+    } catch (e) { alert(slipSubmitMsg(e?.code || "network", lang)); }
+    finally { setUploading(false); }
   };
 
   const handleStartOver = () => {
@@ -2748,18 +2817,18 @@ function CoachPaymentView({ order, linePushed, lang="th", onDone }) {
   const handleUpload = async () => {
     if (!slip || uploading) return;
     setUploading(true);
-    const up = await db.uploadSlip(slip, `coach_${order.id}`);
-    const url = typeof up === "string" ? up : null;
-    if (!url) { alert(uploadFailMsg(up, lang)); setUploading(false); return; }
-    const updated = await db.updateCoachSlip(order.id, url);
-    if (!updated) {
-      setUploading(false);
-      alert(th ? "ส่งสลิปไม่สำเร็จ กรุณาลองใหม่อีกครั้ง หรือติดต่อร้านโดยตรง" : "Failed to submit slip. Please try again or contact us directly.");
-      return;
-    }
-    setUploaded(true); setUploading(false);
-    trackFb("Purchase", { value: order.price, currency: "THB", content_name: "coach" });
-    // การแจ้งเตือน Telegram ถึงแอดมินทำที่เซิร์ฟเวอร์ตอนบันทึกสลิปสำเร็จ (api/booking-actions.js)
+    try {
+      const slipFile = await prepareSlipImage(slip);
+      const up = await db.uploadSlip(slipFile, `coach_${order.id}`);
+      const url = typeof up === "string" ? up : null;
+      if (!url) { alert(uploadFailMsg(up, lang)); return; }
+      const updated = await db.updateCoachSlip(order.id, url);
+      if (!updated || updated._error) { alert(slipSubmitMsg(updated?._error, lang)); return; }
+      setUploaded(true);
+      trackFb("Purchase", { value: order.price, currency: "THB", content_name: "coach" });
+      // การแจ้งเตือน Telegram ถึงแอดมินทำที่เซิร์ฟเวอร์ตอนบันทึกสลิปสำเร็จ (api/booking-actions.js)
+    } catch (e) { alert(slipSubmitMsg(e?.code || "network", lang)); }
+    finally { setUploading(false); }
   };
   const cancelOrder = async () => {
     if (!window.confirm(th ? "ยกเลิกคำสั่งซื้อนี้ใช่หรือไม่?" : "Cancel this order?")) return;
