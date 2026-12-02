@@ -128,6 +128,24 @@ const PROMO_TAG = "1111:";
 const promoOpen = () => Date.now() >= Date.parse(PROMO_1111.startsAt) && Date.now() <= Date.parse(PROMO_1111.endsAt);
 const promoNotStarted = () => Date.now() < Date.parse(PROMO_1111.startsAt);
 
+// ─── ตรวจค่าที่ผู้ใช้ส่งมา (กันคำขอที่ปั้นขึ้นเอง: ระยะเวลาแปลกๆ ราคา ฿0, เวลานอกเวลาทำการ, วันที่ย้อนหลัง/ไกลเกิน, ค่าที่แทรกเข้า URL ของฐานข้อมูล) ──
+const BOOKING_MAX_DAYS_AHEAD = 62; // หน้าเว็บให้จองล่วงหน้าได้ ~1 เดือน เผื่อไว้ 2 เดือน
+const bkkToday = () => new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+const isIsoDate = (d) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d + "T00:00:00Z")) && new Date(d + "T00:00:00Z").toISOString().slice(0, 10) === d;
+const isCourtId = (c) => /^[12]$/.test(String(c));
+// คืนข้อความรหัสข้อผิดพลาด หรือ null ถ้าใช้ได้ — เวลาเปิดทำการ 06:00–23:00 ช่องละ 30 นาที ระยะเวลา 30/60/90/120 นาที
+function slotInputError({ bookingDate, hour, startMinute, durationMinutes }) {
+  if (!isIsoDate(bookingDate)) return "bad_date";
+  const today = bkkToday();
+  const last = new Date(Date.parse(today + "T00:00:00Z") + BOOKING_MAX_DAYS_AHEAD * 86400000).toISOString().slice(0, 10);
+  if (bookingDate < today || bookingDate > last) return "date_out_of_range";
+  const h = Number(hour), m = startMinute == null ? 0 : Number(startMinute), d = Number(durationMinutes);
+  if (!Number.isInteger(h) || !(m === 0 || m === 30) || ![30, 60, 90, 120].includes(d)) return "bad_time";
+  const start = h * 60 + m;
+  if (start < 6 * 60 || start + d > 23 * 60) return "outside_hours";
+  return null;
+}
+
 function getDurationPrice(startHour, dateObj, durationMinutes) {
   const inPromo = dateObj >= PROMO_START && dateObj <= PROMO_END;
   const day = dateObj.getDay();
@@ -708,6 +726,7 @@ export default async function handler(req, res) {
       case "checkAvailability": {
         const { date, courtId } = p;
         if (!date || !courtId) { res.status(400).json({ error: "missing params" }); return; }
+        if (!isIsoDate(date) || !isCourtId(courtId)) { res.status(400).json({ error: "invalid_slot" }); return; }
         const { body } = await sb(
           `bookings?booking_date=eq.${date}&court_id=eq.${courtId}&status=neq.cancelled&select=hour,start_minute,duration_minutes,status,created_time`
         );
@@ -780,6 +799,8 @@ export default async function handler(req, res) {
         if (String(customerName).trim().length < 1) {
           res.status(400).json({ error: "invalid name" }); return;
         }
+        if (!isCourtId(courtId) || slotInputError({ bookingDate, hour, startMinute, durationMinutes })) { res.status(400).json({ error: "invalid_slot" }); return; }
+        if (packageId != null && !/^[0-9]{1,18}$/.test(String(packageId))) { res.status(400).json({ error: "package_not_active" }); return; }
 
         const startMin = hour * 60 + (startMinute || 0);
         const endMin = startMin + durationMinutes;
@@ -953,6 +974,7 @@ export default async function handler(req, res) {
         }
         if (!/^[0-9]{10}$/.test(customerId)) { res.status(400).json({ error: "invalid phone" }); return; }
         if (String(customerName).trim().length < 1) { res.status(400).json({ error: "invalid name" }); return; }
+        if (slotInputError({ bookingDate, hour, startMinute, durationMinutes })) { res.status(400).json({ error: "invalid_slot" }); return; }
 
         const startMin = hour * 60 + (startMinute || 0);
         const endMin = startMin + durationMinutes;
@@ -1329,6 +1351,7 @@ export default async function handler(req, res) {
         const me = await getSessionUser(p.session); if (me.error) { res.status(403).json({ error: me.error }); return; }
         const { phone, bookingDate } = p;
         if (!/^[0-9]{10}$/.test(phone || "")) { res.status(200).json({ eligible: false }); return; }
+        if (me.phone !== phone) { res.status(200).json({ eligible: false }); return; } // ถามได้เฉพาะเบอร์ของตัวเอง (กันคนอื่นลองเดาเบอร์เพื่อดูว่าใครเคยจองแล้ว)
         const promoPrice = getFirstTimePrice(bookingDate); // null = รูปแบบวันที่ไม่ถูกต้อง
         if (promoPrice == null) { res.status(200).json({ eligible: false }); return; }
         let eligible = await isFirstTimeCustomer(phone), invited = false;
