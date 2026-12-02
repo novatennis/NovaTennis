@@ -40,32 +40,59 @@ const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const ADMIN_TELEGRAM_CHAT_IDS = process.env.ADMIN_TELEGRAM_CHAT_IDS; // comma-separated
 
+// Telegram: ใส่เวลาหมดอายุ (ค่าเริ่มต้น 3 วินาที) — ถ้า Telegram ตอบช้า/เข้าไม่ถึง จะไม่ลากให้คำขอของลูกค้าค้างตามไปด้วย (การแจ้งเตือนเป็นแค่ส่วนเสริม)
+const TELEGRAM_TIMEOUT_MS = Number(process.env.TELEGRAM_TIMEOUT_MS) || 3000;
 async function notifyTelegram(text) {
   if (!TELEGRAM_BOT_TOKEN || !ADMIN_TELEGRAM_CHAT_IDS) return;
   const chatIds = ADMIN_TELEGRAM_CHAT_IDS.split(",").map(s => s.trim()).filter(Boolean);
-  await Promise.all(chatIds.map(chatId =>
-    fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, text, parse_mode: "HTML" }),
-    }).catch(() => {})
-  ));
+  await Promise.all(chatIds.map(async (chatId) => {
+    const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), TELEGRAM_TIMEOUT_MS);
+    try {
+      await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: chatId, text, parse_mode: "HTML" }), signal: ctrl.signal,
+      });
+    } catch (e) { console.error("TELEGRAM_FAIL", e?.name === "AbortError" ? "timeout" : e?.message); }
+    finally { clearTimeout(timer); }
+  }));
 }
 const minutesToLabel = (mins) => `${String(Math.floor(mins/60)).padStart(2,"0")}:${String(mins%60).padStart(2,"0")}`;
 
+// เรียก Supabase: มีเวลาหมดอายุ (ค่าเริ่มต้น 4.5 วินาที/ครั้ง — อ่านลองซ้ำได้อีก 1 ครั้ง รวมไม่เกิน 9 วินาที ก่อนถึงขีดจำกัด 10 วินาทีของ Vercel) กันค้างจนถูกตัดทิ้ง / อ่านข้อมูล (GET) ลองซ้ำ 1 ครั้งเมื่อเครือข่ายสะดุดหรือฐานข้อมูลตอบ 5xx
+// เขียนข้อมูล (POST/PATCH/DELETE) ไม่ลองซ้ำเอง (กันบันทึกซ้ำ) — ล้มเหลว/หมดเวลา = โยน error เหมือนเดิม (ตัวจัดการด้านนอกตอบ 500 และบันทึก log SB_FAIL ให้ค้นหาได้)
+const SB_TIMEOUT_MS = Number(process.env.SB_TIMEOUT_MS) || 4500;
 async function sb(path, options = {}) {
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
-    ...options,
-    headers: {
-      apikey: SERVICE_KEY,
-      Authorization: `Bearer ${SERVICE_KEY}`,
-      "Content-Type": "application/json",
-      ...(options.headers || {}),
-    },
-  });
-  const ct = res.headers.get("content-type") || "";
-  const body = ct.includes("application/json") ? await res.json() : null;
-  return { ok: res.ok, status: res.status, body };
+  const method = String(options.method || "GET").toUpperCase();
+  const attempts = method === "GET" ? 2 : 1;
+  let lastErr = null;
+  for (let i = 0; i < attempts; i++) {
+    const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), SB_TIMEOUT_MS);
+    const outer = options.signal; const onAbort = () => ctrl.abort();
+    if (outer) { if (outer.aborted) ctrl.abort(); else outer.addEventListener("abort", onAbort, { once: true }); }
+    try {
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+        ...options,
+        signal: ctrl.signal,
+        headers: {
+          apikey: SERVICE_KEY,
+          Authorization: `Bearer ${SERVICE_KEY}`,
+          "Content-Type": "application/json",
+          ...(options.headers || {}),
+        },
+      });
+      const ct = res.headers.get("content-type") || "";
+      let body = null;
+      if (ct.includes("application/json")) { try { body = await res.json(); } catch { body = null; } }
+      if (res.status >= 500 && i < attempts - 1) { lastErr = new Error(`HTTP ${res.status}`); continue; }
+      return { ok: res.ok, status: res.status, body };
+    } catch (e) {
+      lastErr = e;
+      if (outer && outer.aborted) break; // ผู้เรียกยกเลิกเอง (เช่นล็อกอิน LINE หมดเวลาของมันเอง) ไม่ลองซ้ำ
+    } finally { clearTimeout(timer); if (outer) outer.removeEventListener("abort", onAbort); }
+  }
+  const kind = lastErr && lastErr.name === "AbortError" ? "TIMEOUT" : "UNREACHABLE";
+  console.error("SB_FAIL", JSON.stringify({ kind, method, table: String(path).split("?")[0], message: lastErr && lastErr.message }));
+  const err = new Error(`SUPABASE_${kind}: ${method} ${String(path).split("?")[0]}`); err.code = `SUPABASE_${kind}`; throw err;
 }
 
 // ─── ราคา (ต้องตรงกับฝั่ง frontend เป๊ะ — เซิร์ฟเวอร์เป็นคนตัดสินราคาสุดท้ายเสมอ) ──
@@ -242,6 +269,18 @@ function isOwnSlipUrl(url, key) {
 }
 
 // แจ้งเตือน Telegram จากเซิร์ฟเวอร์เอง โดยดึงข้อมูลจากฐานข้อมูล (เดิมหน้าเว็บเป็นคนส่งข้อมูลมาให้ ซึ่งใครก็ยิงข้อความปลอมเข้า Telegram แอดมินได้)
+// บันทึกสลิปไม่สำเร็จ → หาสาเหตุจริงจากข้อมูลปัจจุบัน (ไม่ตอบแค่ "ไม่สำเร็จ") + บันทึก log "SLIP_FAIL" ให้ค้นหาใน Vercel Logs ได้
+// reason: not_found (ไม่ใช่รายการของบัญชีนี้/ไม่มีรายการ) / booking_cancelled (ถูกยกเลิกแล้ว) / already_confirmed (ยืนยันแล้ว — ถือว่าได้รับสลิปแล้ว) / update_failed (อื่นๆ)
+async function slipFailReason(kind, table, id, phone) {
+  let reason = "update_failed", cur = null;
+  try {
+    const { body } = await sb(`${table}?id=eq.${encodeURIComponent(id)}&select=*`);
+    cur = (body || [])[0] || null;
+    reason = !cur || String(cur.customer_id) !== String(phone) ? "not_found" : cur.status === "cancelled" ? "booking_cancelled" : (cur.status === "confirmed" || cur.status === "active") ? "already_confirmed" : "update_failed";
+  } catch { /* ใช้ update_failed */ }
+  console.error("SLIP_FAIL", JSON.stringify({ kind, id: String(id), reason, status: cur ? cur.status : null }));
+  return { reason, cur };
+}
 async function notifySlipBooking(row) {
   try {
     let all = [row];
@@ -536,6 +575,14 @@ async function runLineLogin(code) {
 }
 
 export default async function handler(req, res) {
+  // เปิด https://<เว็บของคุณ>/api/booking-actions?ping=1 ในเบราว์เซอร์ เพื่อดูว่าฟังก์ชันรันที่ภูมิภาคไหน และเรียกฐานข้อมูลช้าแค่ไหน (วินิจฉัยอาการระบบช้า/ค้าง) — ไม่คืนข้อมูลลับใดๆ
+  if (req.method === "GET" && req.query && req.query.ping !== undefined) {
+    const timeIt = async () => { const t0 = Date.now(); try { const r = await sb(`bookings?select=id&limit=1`); return { ms: Date.now() - t0, ok: r.ok }; } catch { return { ms: Date.now() - t0, ok: false }; } };
+    const first = await timeIt(); const second = await timeIt();
+    let host = ""; try { host = new URL(SUPABASE_URL).hostname; } catch { /* no-op */ }
+    res.status(200).json({ ok: first.ok && second.ok, vercelRegion: process.env.VERCEL_REGION || null, supabaseHost: host, dbMsFirst: first.ms, dbMsWarm: second.ms, hint: "dbMsWarm ควรต่ำกว่าประมาณ 150 ms ถ้าสูงกว่า 300 ms มาก แสดงว่า Vercel Function Region อยู่ไกลจากฐานข้อมูล Supabase (ควรตั้งให้ภูมิภาคเดียวกัน เช่น Singapore sin1)" });
+    return;
+  }
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -605,11 +652,18 @@ export default async function handler(req, res) {
         const who = await getLinkedCustomer(p.session);
         if (who.error) { res.status(403).json({ error: who.error }); return; }
         if (!isOwnSlipUrl(slipUrl, `coach_${orderId}`)) { res.status(400).json({ error: "invalid_slip_url" }); return; }
+        const { body: prevRows } = await sb(`coach_orders?id=eq.${encodeURIComponent(orderId)}&customer_id=eq.${who.phone}&select=slip_url,status`);
+        const sameSlipAgain = !!(prevRows && prevRows[0]) && prevRows[0].status === "reviewing" && prevRows[0].slip_url === slipUrl; // ส่งซ้ำด้วยสลิปเดิม ไม่แจ้งแอดมินซ้ำ
         const { ok, body } = await sb(`coach_orders?id=eq.${encodeURIComponent(orderId)}&customer_id=eq.${who.phone}&status=in.(pending,reviewing)`, {
           method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ slip_url: slipUrl, status: "reviewing" }),
         });
         const row = Array.isArray(body) ? body[0] : null;
-        if (!ok || !row) { res.status(409).json({ error: "update_failed" }); return; }
+        if (!ok || !row) {
+          const { reason, cur: now } = await slipFailReason("coach", "coach_orders", orderId, who.phone);
+          if (reason === "already_confirmed") { res.status(200).json({ order: publicCoachOrder(now) }); return; }
+          res.status(409).json({ error: reason }); return;
+        }
+        if (sameSlipAgain) { res.status(200).json({ order: publicCoachOrder(row) }); return; }
         const sentAt = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().substr(11, 5);
         await notifyTelegram(
           `🔔 <b>มีลูกค้าส่งสลิปคอร์สเรียนกับโค้ช</b>\n\n` +
@@ -972,6 +1026,7 @@ export default async function handler(req, res) {
 
         // เงื่อนไข: ต้องเป็นการจองของเบอร์ที่ผูกกับบัญชีนี้ + status=in.(pending,reviewing) (แก้ได้เฉพาะรายการที่ยังไม่ถูกยืนยัน/ยกเลิก)
         // (เผื่อกรณีลูกค้ากดส่งสลิปซ้ำ หรือกลับมาแนบสลิปใหม่หลัง resume session — ไม่ให้ค้างเหมือนก่อนหน้านี้)
+        const sameSlipAgain = !!cur && cur.status === "reviewing" && cur.slip_url === slipUrl; // ส่งซ้ำด้วยสลิปเดิม (หน้าเว็บลองซ้ำเพราะเน็ตหลุดหลังบันทึกสำเร็จ) — ไม่แจ้งแอดมินซ้ำ
         const { ok, body } = await sb(`bookings?id=eq.${encodeURIComponent(bookingId)}&customer_id=eq.${who.phone}&status=in.(pending,reviewing)`, {
           method: "PATCH",
           headers: { Prefer: "return=representation" },
@@ -979,8 +1034,9 @@ export default async function handler(req, res) {
         });
         const row = (body || [])[0] || null;
         if (!ok || !row) {
-          console.error("updateSlip failed or matched no row:", bookingId, body);
-          res.status(409).json({ error: "update_failed", detail: body });
+          const { reason, cur: now } = await slipFailReason("booking", "bookings", bookingId, who.phone);
+          if (reason === "already_confirmed") { res.status(200).json({ booking: now }); return; } // ยืนยันไปแล้ว: ลูกค้ากดซ้ำ ถือว่าได้รับสลิปเรียบร้อย
+          res.status(409).json({ error: reason });
           return;
         }
         // การจองคู่ (2 สนามพร้อมกัน) โอนทีเดียว — ใส่สลิปเดียวกันให้อีกแถวในกลุ่มด้วย
@@ -990,7 +1046,7 @@ export default async function handler(req, res) {
             body: JSON.stringify({ slip_url: slipUrl, status: "reviewing" }),
           });
         }
-        await notifySlipBooking(row);
+        if (!sameSlipAgain) await notifySlipBooking(row);
         res.status(200).json({ booking: row });
         return;
       }
@@ -1088,14 +1144,20 @@ export default async function handler(req, res) {
         const who = await getLinkedCustomer(p.session);
         if (who.error) { res.status(403).json({ error: who.error }); return; }
         if (!isOwnSlipUrl(slipUrl, `pkg_${packageId}`)) { res.status(400).json({ error: "invalid_slip_url" }); return; }
+        const { body: prevRows } = await sb(`packages?id=eq.${encodeURIComponent(packageId)}&customer_id=eq.${who.phone}&select=slip_url,status`);
+        const sameSlipAgain = !!(prevRows && prevRows[0]) && prevRows[0].status === "reviewing" && prevRows[0].slip_url === slipUrl; // ส่งซ้ำด้วยสลิปเดิม ไม่แจ้งแอดมินซ้ำ
         const { ok, body } = await sb(`packages?id=eq.${encodeURIComponent(packageId)}&customer_id=eq.${who.phone}&status=in.(pending,reviewing)`, {
           method: "PATCH",
           headers: { Prefer: "return=representation" },
           body: JSON.stringify({ slip_url: slipUrl, status: "reviewing" }),
         });
         const row = (body || [])[0] || null;
-        if (!ok || !row) { res.status(409).json({ error: "update_failed", detail: body }); return; }
-        await notifySlipPackage(row);
+        if (!ok || !row) {
+          const { reason, cur: now } = await slipFailReason("package", "packages", packageId, who.phone);
+          if (reason === "already_confirmed") { res.status(200).json({ package: now }); return; }
+          res.status(409).json({ error: reason }); return;
+        }
+        if (!sameSlipAgain) await notifySlipPackage(row);
         res.status(200).json({ package: row });
         return;
       }
