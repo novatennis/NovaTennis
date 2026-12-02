@@ -1023,14 +1023,14 @@ function ReferralBanner({ lang = "th", onClick }) {
     "Valid any day, any time, no expiry • 30-minute bookings don't qualify.",
   ];
   return (
-    <div data-testid="ref-banner" style={{position:"relative",marginTop:12,borderRadius:16,overflow:"hidden",color:"#fff",background:"linear-gradient(110deg,#663924 0%,#8a4a2a 48%,#F47E1F 140%)",boxShadow:"0 8px 24px rgba(102,57,36,.28)"}}>
+    <div data-testid="ref-banner" style={{position:"relative",marginTop:12,borderRadius:16,overflow:"hidden",color:"#fff",background:"linear-gradient(110deg,#834421 0%,#C25A00 42%,#F87500 100%)",border:"2px solid #FFD54A",boxShadow:"0 8px 26px rgba(248,117,0,.45), 0 0 0 3px rgba(248,117,0,.15)"}}>
       <span style={{position:"absolute",top:-34,right:-24,width:110,height:110,borderRadius:"50%",background:"rgba(255,255,255,.08)",pointerEvents:"none"}} />
       <span style={{position:"absolute",bottom:-46,left:56,width:120,height:120,borderRadius:"50%",background:"rgba(255,255,255,.06)",pointerEvents:"none"}} />
-      <span style={{position:"absolute",bottom:(open ? undefined : 7),top:(open ? 70 : undefined),right:12,background:"#FFD54A",color:"#5A3A00",borderRadius:20,padding:"1px 8px",fontSize:10,fontWeight:800,letterSpacing:.2,pointerEvents:"none"}}>🎁 {th ? "โปรใหม่" : "NEW"}</span>
+      <span style={{position:"absolute",bottom:(open ? undefined : 7),top:(open ? 70 : undefined),right:12,background:"#FFD54A",color:"#5A3A00",borderRadius:20,padding:"2px 9px",fontSize:10.5,fontWeight:800,boxShadow:"0 2px 6px rgba(0,0,0,.25)",letterSpacing:.2,pointerEvents:"none"}}>🎁 {th ? "โปรใหม่" : "NEW"}</span>
       <button onClick={onClick} data-testid="ref-banner-go" style={{position:"relative",display:"flex",alignItems:"center",gap:12,width:"100%",padding:"12px 12px 4px",border:"none",background:"none",color:"inherit",textAlign:"left",cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif"}}>
-        <span style={{flexShrink:0,width:52,height:52,borderRadius:"50%",background:"rgba(255,255,255,.2)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:27,boxShadow:"inset 0 0 0 2px rgba(255,255,255,.35)"}}>👫</span>
+        <span style={{flexShrink:0,width:52,height:52,borderRadius:"50%",background:"#fff",display:"flex",alignItems:"center",justifyContent:"center",fontSize:28,boxShadow:"0 0 0 3px #FFD54A, 0 3px 8px rgba(0,0,0,.25)"}}>👫</span>
         <span style={{flex:1,minWidth:0}}>
-          <span style={{display:"block",fontSize:17,fontWeight:800,lineHeight:1.2}}>{th ? "ชวนเพื่อนมาตี ฟรี 1 ชั่วโมง!" : "Bring a friend — 1 hour FREE!"}</span>
+          <span style={{display:"block",fontSize:18,fontWeight:800,lineHeight:1.2,textShadow:"0 1px 3px rgba(0,0,0,.3)"}}>{th ? <>ชวนเพื่อนมาตี <span style={{color:"#FFE066"}}>ฟรี 1 ชั่วโมง!</span></> : <>Bring a friend — <span style={{color:"#FFE066"}}>1 hour FREE!</span></>}</span>
           <span style={{display:"block",fontSize:12,opacity:.93,marginTop:2,lineHeight:1.35}}>{th ? "คุณและเพื่อนรับแพ็คเกจฟรีคนละ 1 ชม." : "You and your friend each get 1 free hour"}</span>
         </span>
         <span aria-hidden="true" style={{flexShrink:0,fontSize:26,fontWeight:800,lineHeight:1}}>›</span>
@@ -1109,10 +1109,10 @@ function HomePage({ goBook, goPackage, goCoach, lang="th" }) {
     <div style={{paddingBottom:90}}>
       <div style={{background:"linear-gradient(160deg,#fff 0%,var(--cr) 55%,var(--cr2) 100%)",padding:"14px 16px 16px"}}>
         <div data-testid="home-hero" style={{maxWidth:520,margin:"0 auto"}}>
+          <p data-testid="home-tagline" style={{color:"var(--br)",fontSize:13,fontWeight:700,textAlign:"center",margin:"0 0 10px",lineHeight:1.5}}>{lang==="th"?"สนามออโต้เทนนิสในร่ม • ระบบปรับอากาศ • พร้อมรองรับทุกระดับ":"Indoor auto Tennis • Air Conditioned • All Levels Welcome"}</p>
           <img {...webpFirst("/court-photo.png")} alt="NOVA Tennis Court" decoding="async" style={{width:"100%",maxWidth:520,borderRadius:16,boxShadow:"0 8px 30px rgba(102,57,36,.18)",display:"block",margin:"0 auto"}} />
           <button className="btn-primary" data-testid="home-book" onClick={goBook} style={{marginTop:14}}>{t.bookNow}</button>
           <ReferralBanner lang={lang} onClick={goBook} />
-          <p data-testid="home-tagline" style={{color:"var(--mu)",fontSize:12.5,textAlign:"center",margin:"12px 0 0"}}>{lang==="th"?"สนามออโต้เทนนิสในร่ม • ระบบปรับอากาศ • พร้อมรองรับทุกระดับ":"Indoor auto Tennis • Air Conditioned • All Levels Welcome"}</p>
         </div>
       </div>
 
@@ -1262,43 +1262,48 @@ function HomePage({ goBook, goPackage, goCoach, lang="th" }) {
           </div>
         </div>
 
-        <div className="card">
-          <div style={{padding:"12px 18px",borderBottom:"1px solid var(--dv)",display:"flex",alignItems:"center",gap:8}}>
-            <span style={{fontSize:17}}>📋</span>
-            <span style={{fontWeight:700,color:"var(--br)",fontSize:14}}>{t.bookingCondition}</span>
+        <div className="card" data-testid="home-conditions" style={{border:"2px solid #F47E1F",boxShadow:"0 8px 26px rgba(244,126,31,.2)"}}>
+          <div style={{padding:"13px 18px",background:"linear-gradient(110deg,#663924 0%,#8a4a2a 55%,#F47E1F 150%)",display:"flex",alignItems:"center",gap:10}}>
+            <span style={{fontSize:22,width:38,height:38,borderRadius:"50%",background:"rgba(255,255,255,.2)",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>📋</span>
+            <span style={{fontWeight:800,color:"#fff",fontSize:17,lineHeight:1.2}}>{t.bookingCondition}</span>
           </div>
-          <div style={{padding:"14px 18px",display:"flex",flexDirection:"column",gap:12}}>
-            <p style={{fontSize:14,fontWeight:700,color:"var(--br)"}}>{termsTitle}</p>
+          <div style={{padding:"14px 14px 16px",display:"flex",flexDirection:"column",gap:9,background:"linear-gradient(180deg,#FFF8EF 0%,#fff 100%)"}}>
+            <p style={{fontSize:14.5,fontWeight:800,color:"var(--br)",padding:"0 4px"}}>{termsTitle}</p>
             {termsItems.map((txt,i) => (
-              <div key={i} style={{display:"flex",gap:12,alignItems:"flex-start"}}>
-                <div style={{width:22,height:22,borderRadius:"50%",flexShrink:0,background:"var(--or-bg)",color:"var(--or)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:11,fontWeight:800}}>{i+1}</div>
-                <p style={{fontSize:13.5,color:"var(--tx)",lineHeight:1.6}}>{txt}</p>
+              <div key={i} style={{display:"flex",gap:11,alignItems:"flex-start",background:"#fff",border:"1px solid rgba(244,126,31,.28)",borderLeft:"5px solid #F47E1F",borderRadius:10,padding:"10px 12px",boxShadow:"0 2px 8px rgba(102,57,36,.06)"}}>
+                <div style={{width:26,height:26,borderRadius:"50%",flexShrink:0,background:"linear-gradient(135deg,#F47E1F,#FF9A2E)",color:"#fff",display:"flex",alignItems:"center",justifyContent:"center",fontSize:13,fontWeight:800,boxShadow:"0 2px 6px rgba(244,126,31,.4)"}}>{i+1}</div>
+                <p style={{fontSize:13.5,color:"var(--tx)",lineHeight:1.6,fontWeight:500}}>{txt}</p>
               </div>
             ))}
-            <p style={{fontSize:13,color:"var(--mu)",lineHeight:1.6,marginTop:2}}>{termsFooter}</p>
-            <div style={{background:"var(--or-bg)",border:"1px solid rgba(244,126,31,.25)",borderRadius:10,padding:"10px 12px"}}>
-              <p style={{fontSize:13,fontWeight:700,color:"var(--br)",lineHeight:1.6}}>{termsAccept}</p>
+            <p style={{fontSize:13.5,color:"#C25A00",fontWeight:800,lineHeight:1.6,padding:"2px 4px 0"}}>{termsFooter}</p>
+            <div data-testid="home-terms-accept" style={{background:"linear-gradient(135deg,#FFF1D6,#FFE2B8)",border:"2px solid #F47E1F",borderRadius:12,padding:"11px 13px",display:"flex",gap:10,alignItems:"flex-start"}}>
+              <span style={{fontSize:20,lineHeight:1.3}}>✅</span>
+              <p style={{fontSize:13.5,fontWeight:800,color:"var(--br)",lineHeight:1.6}}>{termsAccept}</p>
             </div>
-            <div style={{borderTop:"1px solid var(--dv)",paddingTop:10,display:"flex",flexDirection:"column",gap:4}}>
+            <div style={{display:"flex",flexWrap:"wrap",gap:6,paddingTop:4}}>
               {bookingConditionItems.map((txt,i) => (
-                <p key={i} style={{fontSize:12,color:"var(--mu)",lineHeight:1.5}}>• {txt}</p>
+                <span key={i} style={{fontSize:12,color:"var(--br)",fontWeight:600,background:"var(--or-bg)",border:"1px solid rgba(244,126,31,.3)",borderRadius:16,padding:"4px 11px",lineHeight:1.4}}>{txt}</span>
               ))}
             </div>
           </div>
         </div>
 
-        <div className="card">
-          <div style={{padding:"12px 18px",borderBottom:"1px solid var(--dv)",display:"flex",alignItems:"center",gap:8}}>
-            <span style={{fontSize:17}}>🎾</span>
-            <span style={{fontWeight:700,color:"var(--br)",fontSize:14}}>{t.rules}</span>
+        <div className="card" data-testid="home-rules" style={{border:"2px solid #29708A",boxShadow:"0 8px 26px rgba(41,112,138,.2)"}}>
+          <div style={{padding:"13px 18px",background:"linear-gradient(110deg,#1E4E66 0%,#29708A 60%,#4BA3B8 130%)",display:"flex",alignItems:"center",gap:10}}>
+            <span style={{fontSize:22,width:38,height:38,borderRadius:"50%",background:"rgba(255,255,255,.2)",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>🎾</span>
+            <span style={{fontWeight:800,color:"#fff",fontSize:17,lineHeight:1.2}}>{t.rules}</span>
           </div>
-          <div style={{display:"flex",flexDirection:"column"}}>
-            {ruleItems.map((r,i) => (
-              <div key={i} style={{display:"flex",gap:12,alignItems:"flex-start",padding:"12px 18px",background:i%2===1?"rgba(102,57,36,.03)":"transparent",borderTop:i===0?"none":"1px solid rgba(102,57,36,.06)"}}>
-                <span style={{fontSize:18,flexShrink:0,marginTop:1}}>{r.icon}</span>
-                <p style={{fontSize:13,color:"var(--mu)",lineHeight:1.65}}>{r.text}</p>
-              </div>
-            ))}
+          <div style={{display:"flex",flexDirection:"column",gap:9,padding:"14px 14px 16px",background:"linear-gradient(180deg,#F1F8FA 0%,#fff 100%)"}}>
+            {ruleItems.map((r,i) => {
+              const ban = ["🚭","🐾","🍽️"].includes(r.icon);
+              const c = ban ? "#D64545" : "#29708A";
+              return (
+                <div key={i} data-testid={ban ? "rule-ban" : "rule-item"} style={{display:"flex",gap:12,alignItems:"center",background:ban ? "#FFF5F4" : "#fff",border:`1px solid ${ban ? "rgba(214,69,69,.3)" : "rgba(41,112,138,.28)"}`,borderLeft:`5px solid ${c}`,borderRadius:10,padding:"10px 12px",boxShadow:"0 2px 8px rgba(30,78,102,.06)"}}>
+                  <span style={{fontSize:22,flexShrink:0,width:40,height:40,borderRadius:"50%",background:ban ? "rgba(214,69,69,.12)" : "rgba(41,112,138,.12)",display:"flex",alignItems:"center",justifyContent:"center"}}>{r.icon}</span>
+                  <p style={{fontSize:13.5,color:"var(--tx)",lineHeight:1.6,fontWeight:500}}>{r.text}</p>
+                </div>
+              );
+            })}
           </div>
         </div>
 
