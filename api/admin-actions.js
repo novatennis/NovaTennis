@@ -341,6 +341,9 @@ async function getActiveIntervalsExcluding(bookingDate, courtId, excludeIds) {
     .map((b) => { const s = (b.hour || 0) * 60 + (b.start_minute || 0); return [s, s + (b.duration_minutes || 60)]; });
 }
 
+const LOGIN_FAILS = new Map(); // ip → { count, first }
+const LOGIN_MAX_FAILS = 8, LOGIN_WINDOW_MS = 10 * 60 * 1000;
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
@@ -354,9 +357,21 @@ export default async function handler(req, res) {
   const { action, token, password, ...p } = req.body || {};
 
   if (action === "login") {
-    if (String(password ?? "").trim() === String(ADMIN_PASSWORD).trim()) {
+    // กันเดารหัส: ใส่ผิดเกิน 8 ครั้งใน 10 นาที (นับต่อ IP ในหน่วยความจำของเซิร์ฟเวอร์ — เป็นการป้องกันเสริม ไม่ใช่ตัวเดียว) → รอก่อนแล้วค่อยลองใหม่
+    const ip = String(req.headers?.["x-forwarded-for"] || req.socket?.remoteAddress || "?").split(",")[0].trim();
+    const now = Date.now();
+    const rec = LOGIN_FAILS.get(ip);
+    if (rec && now - rec.first > LOGIN_WINDOW_MS) LOGIN_FAILS.delete(ip);
+    const cur = LOGIN_FAILS.get(ip);
+    if (cur && cur.count >= LOGIN_MAX_FAILS) { res.status(429).json({ ok: false, error: "too_many_attempts" }); return; }
+    const a = crypto.createHash("sha256").update(String(password ?? "").trim()).digest();
+    const b = crypto.createHash("sha256").update(String(ADMIN_PASSWORD).trim()).digest();
+    if (crypto.timingSafeEqual(a, b)) {
+      LOGIN_FAILS.delete(ip);
       res.status(200).json({ ok: true, token: issueToken(p.remember === true) }); // remember ต้องเป็น true จริงเท่านั้น (ค่าอื่น = โทเคน 12 ชั่วโมง)
     } else {
+      if (LOGIN_FAILS.size > 500) LOGIN_FAILS.clear(); // กันหน่วยความจำโต
+      LOGIN_FAILS.set(ip, { count: (cur?.count || 0) + 1, first: cur?.first || now });
       res.status(401).json({ ok: false });
     }
     return;
@@ -387,6 +402,47 @@ export default async function handler(req, res) {
         const r = await sb(`referrals?booking_id=eq.${encodeURIComponent(bookingId)}&status=in.(pending,awaiting)`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ status: "cancelled" }) });
         if (!r.ok) { res.status(500).json({ error: "referral_failed" }); return; }
         res.status(200).json({ ok: true, cancelled: Array.isArray(r.body) ? r.body.length : 0 });
+        return;
+      }
+      case "referralRanking": {
+        // อันดับคนชวนเพื่อน: นับต่อเบอร์ผู้ชวน (inviter_phone) จากตาราง referrals — days = 7 / 30 / 90 หรือ 0 = ทั้งหมด (นับตามวันที่มีรายการชวน)
+        // ชวนทั้งหมด = pending+awaiting+rewarded (ที่ยังมีผล) / ได้รางวัลแล้ว = rewarded (เพื่อนจองครั้งแรกสำเร็จ) / รอ = pending+awaiting / ยกเลิก = cancelled+revoked
+        const days = [0, 7, 30, 90].includes(Number(p.days)) ? Number(p.days) : 0;
+        const cutoff = days ? Date.now() - days * 86400000 : 0;
+        const rows = [];
+        for (let offset = 0; offset < 100000; offset += 1000) {
+          const pg = await sb(`referrals?select=inviter_phone,invited_phone,status,created_time,rewarded_time&order=created_time.asc,id.asc&limit=1000&offset=${offset}`);
+          if (!pg.ok || !Array.isArray(pg.body)) { res.status(500).json({ error: "referrals_failed" }); return; } // มักเกิดเพราะยังไม่ได้รัน add-referrals-table.sql
+          rows.push(...pg.body);
+          if (pg.body.length < 1000) break;
+        }
+        const per = {};
+        const sum = { invited: 0, rewarded: 0, waiting: 0, dropped: 0 };
+        for (const r of rows) {
+          const t = new Date(r.created_time).getTime();
+          if (cutoff && !(t >= cutoff)) continue;
+          const ph = String(r.inviter_phone || "");
+          if (!ph) continue;
+          const x = (per[ph] ||= { phone: ph, invited: 0, rewarded: 0, waiting: 0, dropped: 0, last: 0 });
+          if (r.status === "rewarded") { x.invited++; x.rewarded++; sum.invited++; sum.rewarded++; }
+          else if (r.status === "pending" || r.status === "awaiting") { x.invited++; x.waiting++; sum.invited++; sum.waiting++; }
+          else { x.dropped++; sum.dropped++; }
+          if (t > x.last) x.last = t;
+        }
+        const list = Object.values(per).filter((x) => x.invited > 0 || x.dropped > 0)
+          .sort((a, b) => b.rewarded - a.rewarded || b.invited - a.invited || b.last - a.last)
+          .slice(0, 200);
+        // ชื่อลูกค้า (ถ้าดึงไม่สำเร็จ ก็แสดงเป็นเบอร์อย่างเดียว ไม่ทำให้อันดับพัง)
+        const names = {};
+        try {
+          const { ok, body } = await sb(`customers?select=customer_id,customer_name`);
+          if (ok && Array.isArray(body)) for (const c of body) names[String(c.customer_id)] = c.customer_name || "";
+        } catch { /* no-op */ }
+        res.status(200).json({
+          days,
+          ranking: list.map((x) => ({ phone: x.phone, name: names[x.phone] || "", invited: x.invited, rewarded: x.rewarded, waiting: x.waiting, dropped: x.dropped, lastTime: x.last ? new Date(x.last).toISOString() : null })),
+          summary: { inviters: list.filter((x) => x.invited > 0).length, invited: sum.invited, rewarded: sum.rewarded, waiting: sum.waiting, dropped: sum.dropped, packagesGiven: sum.rewarded * 2 },
+        });
         return;
       }
       case "listDiscounts": {
