@@ -732,7 +732,11 @@ export default async function handler(req, res) {
             }
           }
         } catch (e) { console.error("lookupCustomer coach orders error:", e); }
+        // ชวนเพื่อนมาตี: เบอร์นี้ "ถูกเพื่อนชวนมา" ไหม (รายการที่ยังมีผล) → หน้าจองแทนจะบอกแอดมินว่าไม่ใช่ลูกค้าใหม่ที่ได้ราคาโปร
+        let invitedBy = [];
+        try { const live = await liveReferralsFor(phone, null); if (Array.isArray(live)) invitedBy = live.map((r) => ({ inviter: r.inviter_phone, status: r.status })); } catch { /* no-op */ }
         res.status(200).json({
+          invitedBy,
           name: Array.isArray(cust) ? (cust[0]?.customer_name || null) : null,
           linked: Array.isArray(line) && line.length > 0,
           lineName: Array.isArray(line) ? (line[0]?.display_name || null) : null,
