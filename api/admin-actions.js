@@ -42,6 +42,45 @@ async function notifyTelegram(text) {
   }));
 }
 
+// ─── ชวนเพื่อนมาตี (ฝั่งจองแทน): กติกาเดียวกับหน้าเว็บลูกค้า (api/booking-actions.js) ───
+const REFERRAL_RULES = { minDurationMinutes: 60, holdMinutes: 30 };
+async function isFirstTimeCustomerA(phone) { // ยังไม่เคยมีการจองที่ยืนยัน/รอตรวจสลิป หรือรอชำระที่เพิ่งกด (ไม่เกิน 5 นาที)
+  const freshCutoff = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+  const { ok, body } = await sb(`bookings?customer_id=eq.${phone}&or=(status.in.(confirmed,reviewing),and(status.eq.pending,created_time.gte.${freshCutoff}))&select=id&limit=1`);
+  if (!ok) return false; // เช็คไม่ได้ → ไม่ให้ผ่าน (ปลอดภัยไว้ก่อน)
+  return !(body && body.length > 0);
+}
+async function liveReferralsFor(invitedPhone, ownerInviter) { // รายการชวนที่ยัง "ล็อกเบอร์เพื่อน" อยู่ (รายการค้างที่หมดอายุ/ยกเลิกจะถูกปล่อยทิ้ง)
+  const { ok, body } = await sb(`referrals?invited_phone=eq.${invitedPhone}&status=in.(pending,awaiting,rewarded)&select=*`);
+  if (!ok || !Array.isArray(body)) return null; // ยังไม่มีตาราง referrals
+  const live = [];
+  for (const r of body) {
+    if (r.status === "rewarded" || r.status === "awaiting") { live.push(r); continue; }
+    let stale;
+    if (r.booking_id == null) stale = Date.now() - new Date(r.created_time).getTime() > 2 * 60 * 1000;
+    else {
+      const { body: bk } = await sb(`bookings?id=eq.${r.booking_id}&select=status,created_time`);
+      const b = (bk || [])[0];
+      stale = !b || b.status === "cancelled" || (b.status === "pending" && (Date.now() - new Date(b.created_time).getTime() > REFERRAL_RULES.holdMinutes * 60 * 1000 || r.inviter_phone === ownerInviter));
+    }
+    if (stale) await sb(`referrals?id=eq.${r.id}&status=eq.pending`, { method: "PATCH", body: JSON.stringify({ status: "cancelled" }) });
+    else live.push(r);
+  }
+  return live;
+}
+async function validateFriendA(inviterPhone, friendPhone, durationMinutes) { // → { ok } | { ok:false, reason }
+  if (!/^[0-9]{10}$/.test(friendPhone || "")) return { ok: false, reason: "bad_format" };
+  if (friendPhone === inviterPhone) return { ok: false, reason: "self" };
+  if (durationMinutes < REFERRAL_RULES.minDurationMinutes) return { ok: false, reason: "too_short" };
+  const live = await liveReferralsFor(friendPhone, inviterPhone);
+  if (live === null) return { ok: false, reason: "not_ready" };
+  if (live.length) return { ok: false, reason: "friend_not_eligible" };
+  if (!(await isFirstTimeCustomerA(friendPhone))) return { ok: false, reason: "friend_not_eligible" };
+  const { body: pk } = await sb(`packages?customer_id=eq.${friendPhone}&status=neq.cancelled&select=id&limit=1`);
+  if (pk && pk.length) return { ok: false, reason: "friend_not_eligible" };
+  return { ok: true };
+}
+
 // ─── โปร "ชวนเพื่อนมาตี": ให้สิทธิ์เมื่อแอดมินยืนยันการจอง / เรียกคืนเมื่อยกเลิกหลังยืนยัน ─────────────────────────
 // A จองแล้วใส่เบอร์เพื่อน B (เก็บในตาราง referrals ตอนสร้างการจอง) → แอดมินกดยืนยัน → ให้แพ็คเกจฟรี 1 ชั่วโมง (60 นาที) แก่ A และ B คนละ 1 แพ็คเกจ
 // แพ็คเกจรางวัล: tier peak (ใช้ได้ทุกวัน ทุกเวลา) 1 ครั้ง ไม่มีวันหมดอายุ (expiry_days = NO_EXPIRY_DAYS ≈ 100 ปี) promo_code = "friend"
@@ -744,6 +783,16 @@ export default async function handler(req, res) {
         if (!Number.isInteger(hour) || hour < 0 || hour > 23 || ![0, 30].includes(startMinute || 0)) { res.status(400).json({ error: "invalid time" }); return; }
         if (![30, 60, 90, 120].includes(durationMinutes)) { res.status(400).json({ error: "invalid duration" }); return; }
 
+        const referralPhone = p.referralPhone ? String(p.referralPhone).trim() : ""; // ชวนเพื่อนมาตี: เบอร์เพื่อน (ไม่บังคับ)
+        if (referralPhone) {
+          // กติกาเดียวกับลูกค้า: จองสนามเดียว ตั้งแต่ 60 นาที ชำระเงินจริง (ไม่ใช้แพ็คเกจ/คอร์สโค้ช/ฟรี) และเบอร์เพื่อนต้องเป็นเบอร์ใหม่
+          if (packageId || coachOrderId) { res.status(400).json({ error: "referral_invalid", reason: "not_with_package" }); return; }
+          if (ids.length !== 1) { res.status(400).json({ error: "referral_invalid", reason: "one_court" }); return; }
+          if (!(Number(price) > 0)) { res.status(400).json({ error: "referral_invalid", reason: "free_booking" }); return; }
+          const rv = await validateFriendA(customerId, referralPhone, durationMinutes);
+          if (!rv.ok) { res.status(400).json({ error: "referral_invalid", reason: rv.reason }); return; }
+        }
+
         if (coachOrderId && packageId) { res.status(400).json({ error: "coach_with_package" }); return; } // เลือกได้อย่างเดียว: สิทธิ์แพ็คเกจสนาม หรือ สิทธิ์คอร์สโค้ช
 
         // ── ตัดสิทธิ์แพ็คเกจ (ถ้าเลือก): ราคา 0 / ยืนยันทันที / หักสิทธิ์ทันที (แอดมินเป็นคนยืนยันเอง) ──
@@ -857,6 +906,18 @@ export default async function handler(req, res) {
         // ลูกค้าใหม่ → สร้างข้อมูลลูกค้าด้วยชื่อที่แอดมินใส่ / ลูกค้าเดิม → ไม่ทับชื่อเดิม
         await sb(`customers`, { method: "POST", headers: { Prefer: "resolution=ignore-duplicates" }, body: JSON.stringify({ customer_id: customerId, customer_name: name }) });
 
+        // ชวนเพื่อนมาตี: "จองเบอร์เพื่อนไว้" ก่อนสร้างการจอง (ดัชนีเฉพาะที่ฐานข้อมูลกัน 2 คนชวนเพื่อนคนเดียวกัน)
+        let referralRow = null;
+        if (referralPhone) {
+          const rins = await sb(`referrals`, { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify({ inviter_phone: customerId, invited_phone: referralPhone, status: "pending" }) });
+          referralRow = Array.isArray(rins.body) ? rins.body[0] : null;
+          if (!rins.ok || !referralRow) {
+            if (rins.status === 409) { res.status(400).json({ error: "referral_invalid", reason: "friend_not_eligible" }); return; }
+            console.error("admin referral insert failed:", rins.status, rins.body); res.status(500).json({ error: "referral_invalid", reason: "not_ready" }); return;
+          }
+        }
+        const dropReferral = async () => { if (referralRow) { try { await sb(`referrals?id=eq.${referralRow.id}`, { method: "DELETE" }); } catch { /* no-op */ } } };
+
         const groupId = ids.length > 1 ? crypto.randomUUID() : null;
         const baseRow = (cid) => ({
           court_id: cid, customer_id: customerId, customer_name: name,
@@ -873,9 +934,10 @@ export default async function handler(req, res) {
           console.error("createAdminBooking: insert with booked_by failed — run add-booked-by-column.sql");
           ins = await insertBookingsAtomic(ids.map(baseRow));
         }
-        if (ins.error === "slot_taken") { await restoreCredits(); await restoreCoach(); res.status(409).json({ error: "slot_taken", court: ins.court || ids[0] }); return; } // มีคนจองตัดหน้าพอดี
-        if (!ins.rows) { await restoreCredits(); await restoreCoach(); res.status(500).json({ error: "insert_failed" }); return; }
+        if (ins.error === "slot_taken") { await dropReferral(); await restoreCredits(); await restoreCoach(); res.status(409).json({ error: "slot_taken", court: ins.court || ids[0] }); return; } // มีคนจองตัดหน้าพอดี
+        if (!ins.rows) { await dropReferral(); await restoreCredits(); await restoreCoach(); res.status(500).json({ error: "insert_failed" }); return; }
         ins = { ok: true, body: ins.rows };
+        if (referralRow) await sb(`referrals?id=eq.${referralRow.id}`, { method: "PATCH", body: JSON.stringify({ booking_id: ins.body[0].id }) }); // ผูกรายการชวนกับการจองนี้ (ก่อนเรียก onBookingConfirmedReferral ด้านล่าง)
         if (status === "confirmed" && !pkg && !coachOrder) { for (const r of ins.body) await onBookingConfirmedReferral(r); } // จองแทนแบบชำระแล้ว นับเป็นการจองจริงของเพื่อน (ถ้ามีคนชวนอยู่)
 
         await notifyTelegram(
@@ -887,7 +949,8 @@ export default async function handler(req, res) {
             ? `👤 นัดเรียนกับโค้ช: <b>${esc(coachNameClean)}</b>\n📋 ตัดสิทธิ์คอร์ส C-${coachOrder.id} ${coachUnits > 1 ? `${coachUnits} ครั้ง (ครั้งที่ ${coachUsedAfter - coachUnits + 1}–${coachUsedAfter}/${coachOrder.sessions}, ${durationMinutes} นาที)` : `ครั้งที่ ${coachUsedAfter}/${coachOrder.sessions}`} (เหลือ ${coachOrder.sessions - coachUsedAfter} ครั้ง) — ยืนยันแล้ว`
             : pkg
               ? `🎟 ตัดสิทธิ์แพ็คเกจ ${units} ครั้ง (เหลือ ${remainingAfter} / ${pkg.total_credits} ครั้ง) — ยืนยันแล้ว${pkgStart?.started ? `\n🗓 จองครั้งแรกของแพ็คเกจนี้ → เริ่มนับอายุวันที่ ${bookingDate} ใช้เล่นได้ถึง ${pkgStart.expiry_date}` : ""}`
-              : `💰 ฿${(Math.round(unit) * ids.length).toLocaleString()} (${status === "confirmed" ? "ชำระแล้ว" : "รอชำระ"})`)
+              : `💰 ฿${(Math.round(unit) * ids.length).toLocaleString()} (${status === "confirmed" ? "ชำระแล้ว" : "รอชำระ"})`) +
+          (referralRow ? `\n👫 ชวนเพื่อน: ${referralPhone}` : "")
         );
         res.status(200).json({ ok: true, bookings: ins.body, ...(pkg ? { creditsUsed: units, remaining: remainingAfter } : {}), ...(coachOrder ? { coach: { orderId: coachOrder.id, coachName: coachNameClean, sessions: coachOrder.sessions, sessions_used: coachUsedAfter, remaining: coachOrder.sessions - coachUsedAfter, units: coachUnits } } : {}) });
         return;
