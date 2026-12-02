@@ -884,7 +884,8 @@ export default async function handler(req, res) {
         // เช็คที่เซิร์ฟเวอร์เสมอ ไม่เชื่อ flag จาก client — ถ้าราคาปกติถูกกว่าอยู่แล้วก็ใช้ราคาปกติ (ลูกค้าได้ราคาที่ถูกที่สุดเสมอ)
         let isFirstTimePromo = false;
         const promoPrice = durationMinutes === 60 ? getFirstTimePrice(bookingDate) : null;
-        if (promoPrice != null && basePrice > promoPrice) {
+        // คนที่ "ชวนเพื่อน" ในการจองนี้ = ราคาปกติเสมอ ไม่ได้ราคาโปรลูกค้าใหม่ (ชวนเพื่อนแล้วได้แพ็คเกจฟรีแทน)
+        if (!referralPhone && promoPrice != null && basePrice > promoPrice) {
           const firstTime = await isFirstTimeCustomer(customerId);
           if (firstTime && !(await isInvitedFriend(customerId))) { basePrice = promoPrice; isFirstTimePromo = true; } // ผู้ที่ถูกเพื่อนชวนมาตีไม่ได้โปรจองครั้งแรก (จ่ายราคาปกติ)
         }
