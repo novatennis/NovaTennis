@@ -4699,7 +4699,9 @@ const refTag = (b) => { // ชวนเพื่อนมาตี: ป้าย
                     style={{width:"100%",padding:"11px 12px",borderRadius:8,border:`1.5px solid ${nb.phone && !nbPhoneOk ? "#c0392b" : "var(--dv)"}`,fontSize:15,outline:"none"}} />
                   {nbInfo && (
                     <p style={{fontSize:12,marginTop:6,lineHeight:1.6,color:"var(--mu)"}}>
-                      {nbInfo.bookingsCount > 0 ? `เคยจอง ${nbInfo.bookingsCount} รายการ` : "ลูกค้าใหม่ (ยังไม่เคยจอง) — โปรจองครั้งแรก ฿450 จ.–ศ. / ฿490 ส.–อา. (60 นาที) ให้ใส่ราคาเองด้านล่าง"}
+                      {(nbInfo.invitedBy || []).length > 0
+                        ? <b data-testid="nb-invited" style={{color:"#B4520A"}}>👫 ถูกเพื่อนชวนมาตี (ชวนโดย {nbInfo.invitedBy.map(x => `${x.inviter} — ${refStatusText(x.status, "th")}`).join(", ")}) — ไม่ได้โปรลูกค้าใหม่ ใช้ราคาปกติ{nbInfo.bookingsCount > 0 ? ` • เคยจอง ${nbInfo.bookingsCount} รายการ` : " • ยังไม่เคยจอง"}</b>
+                        : nbInfo.bookingsCount > 0 ? `เคยจอง ${nbInfo.bookingsCount} รายการ` : "ลูกค้าใหม่ (ยังไม่เคยจอง) — โปรจองครั้งแรก ฿450 จ.–ศ. / ฿490 ส.–อา. (60 นาที) ให้ใส่ราคาเองด้านล่าง"}
                       {" • "}{nbInfo.linked ? `🔗 ผูก LINE แล้ว (${nbInfo.lineName || "LINE"})` : "ยังไม่ผูก LINE"}
                     </p>
                   )}
