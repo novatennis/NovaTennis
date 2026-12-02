@@ -446,6 +446,11 @@ async function validateReferral(inviterPhone, friendPhone, durationMinutes) {
   if (pk && pk.length) return { ok: false, reason: "friend_not_eligible" };
   return { ok: true };
 }
+// เบอร์ที่ "ถูกเพื่อนชวนมาตี" (มีรายการชวนที่ยังมีผล: pending/awaiting/rewarded) → ไม่เข้าโปรจองครั้งแรก ฿450/฿490 — การจองครั้งแรกของคนที่ถูกชวนต้องเป็นราคาปกติ
+// (รายการที่ค้างรอชำระนาน/ถูกยกเลิกถือว่าทิ้งแล้ว → เบอร์นั้นกลับมามีสิทธิ์โปรจองครั้งแรกได้ตามปกติ) ถ้ายังไม่มีตารางชวนเพื่อน = ไม่ถือว่าถูกชวน
+async function isInvitedFriend(phone) {
+  try { const live = await activeReferralsFor(phone); return !!(live && live.length); } catch { return false; }
+}
 async function cancelReferralForBooking(bookingId) { // การจองถูกยกเลิกก่อนยืนยัน → ปล่อยเบอร์เพื่อนคืน
   try { await sb(`referrals?booking_id=eq.${bookingId}&status=eq.pending`, { method: "PATCH", body: JSON.stringify({ status: "cancelled" }) }); } catch { /* no-op */ }
 }
@@ -860,7 +865,7 @@ export default async function handler(req, res) {
         const promoPrice = durationMinutes === 60 ? getFirstTimePrice(bookingDate) : null;
         if (promoPrice != null && basePrice > promoPrice) {
           const firstTime = await isFirstTimeCustomer(customerId);
-          if (firstTime) { basePrice = promoPrice; isFirstTimePromo = true; }
+          if (firstTime && !(await isInvitedFriend(customerId))) { basePrice = promoPrice; isFirstTimePromo = true; } // ผู้ที่ถูกเพื่อนชวนมาตีไม่ได้โปรจองครั้งแรก (จ่ายราคาปกติ)
         }
         // ลูกค้าใหม่ที่ใส่โค้ดมาด้วย: โปรจองครั้งแรกกับโค้ด "ไม่ซ้อนกัน" แต่ลูกค้าได้ราคาที่ถูกกว่าเสมอ
         //   โค้ดให้ราคาต่ำกว่าโปร → ใช้โค้ด (ตัดสิทธิ์โค้ด ไม่ใช้โปร) / โปรถูกกว่าหรือเท่ากัน → ใช้โปร และไม่ตัดสิทธิ์โค้ด
@@ -1321,13 +1326,14 @@ export default async function handler(req, res) {
       }
 
       case "checkFirstTime": {
-        { const me = await getSessionUser(p.session); if (me.error) { res.status(403).json({ error: me.error }); return; } }
+        const me = await getSessionUser(p.session); if (me.error) { res.status(403).json({ error: me.error }); return; }
         const { phone, bookingDate } = p;
         if (!/^[0-9]{10}$/.test(phone || "")) { res.status(200).json({ eligible: false }); return; }
         const promoPrice = getFirstTimePrice(bookingDate); // null = รูปแบบวันที่ไม่ถูกต้อง
         if (promoPrice == null) { res.status(200).json({ eligible: false }); return; }
-        const eligible = await isFirstTimeCustomer(phone);
-        res.status(200).json({ eligible, price: promoPrice });
+        let eligible = await isFirstTimeCustomer(phone), invited = false;
+        if (eligible && await isInvitedFriend(phone)) { eligible = false; invited = true; } // ถูกเพื่อนชวนมา → ไม่ใช่ "ลูกค้าใหม่จองครั้งแรก" ของโปรนี้
+        res.status(200).json({ eligible, price: promoPrice, ...(invited && me.phone === phone ? { invited: true } : {}) }); // บอกว่า "ถูกชวน" เฉพาะเมื่อถามเบอร์ของตัวเอง (ไม่เปิดเผยสถานะของเบอร์คนอื่น)
         return;
       }
 
