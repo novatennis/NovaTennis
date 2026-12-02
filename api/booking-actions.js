@@ -292,7 +292,7 @@ async function notifySlipBooking(row) {
     const dur = row.duration_minutes || 60;
     const sentAt = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().substr(11, 5);
     let refLine = "";
-    try { const { body: rr } = await sb(`referrals?booking_id=eq.${row.id}&select=invited_phone,status`); if (rr && rr[0] && rr[0].status === "pending") refLine = `👫 ชวนเพื่อน: ${rr[0].invited_phone} (ได้แพ็คเกจฟรี 1 ชม. ทั้งคู่ หลังเพื่อนจองครั้งแรกสำเร็จ)\n`; } catch { /* no-op */ }
+    try { const { body: rr } = await sb(`referrals?booking_id=eq.${row.id}&select=invited_phone,status`); if (rr && rr[0] && rr[0].status === "pending") refLine = `👫 ชวนเพื่อน: ${rr[0].invited_phone} (ได้แพ็คเกจฟรี 1 ชม. ทั้งคู่ หลังเพื่อนจองครั้งแรกสำเร็จ ตั้งแต่ 60 นาทีขึ้นไป)\n`; } catch { /* no-op */ }
     await notifyTelegram(
       `🔔 <b>มีลูกค้าส่งสลิปใหม่</b>\n\n` +
       `🎾 สนาม: ${all.map((r) => `Court ${r.court_id}`).join(" + ")}\n` +
