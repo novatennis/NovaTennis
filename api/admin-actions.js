@@ -25,15 +25,21 @@ const nameLen = (s) => Array.from(String(s ?? "")).length; // นับเป็
 const minutesToLabel = (mins) => `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
 
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); // กันอักขระ < > & ในชื่อทำให้ข้อความ Telegram ส่งไม่ผ่าน
+// Telegram: ใส่เวลาหมดอายุ (ค่าเริ่มต้น 3 วินาที) — ถ้า Telegram ตอบช้า/เข้าไม่ถึง จะไม่ลากให้คำขอของลูกค้าค้างตามไปด้วย (การแจ้งเตือนเป็นแค่ส่วนเสริม)
+const TELEGRAM_TIMEOUT_MS = Number(process.env.TELEGRAM_TIMEOUT_MS) || 3000;
 async function notifyTelegram(text) {
   if (!TELEGRAM_BOT_TOKEN || !ADMIN_TELEGRAM_CHAT_IDS) return;
   const chatIds = ADMIN_TELEGRAM_CHAT_IDS.split(",").map(s => s.trim()).filter(Boolean);
-  await Promise.all(chatIds.map(chatId =>
-    fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, text, parse_mode: "HTML" }),
-    }).catch(() => {})
-  ));
+  await Promise.all(chatIds.map(async (chatId) => {
+    const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), TELEGRAM_TIMEOUT_MS);
+    try {
+      await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: chatId, text, parse_mode: "HTML" }), signal: ctrl.signal,
+      });
+    } catch (e) { console.error("TELEGRAM_FAIL", e?.name === "AbortError" ? "timeout" : e?.message); }
+    finally { clearTimeout(timer); }
+  }));
 }
 
 // ─── โปร "ชวนเพื่อนมาตี": ให้สิทธิ์เมื่อแอดมินยืนยันการจอง / เรียกคืนเมื่อยกเลิกหลังยืนยัน ─────────────────────────
@@ -155,19 +161,41 @@ function verifyToken(token) {
   }
 }
 
+// เรียก Supabase: มีเวลาหมดอายุ (ค่าเริ่มต้น 4.5 วินาที/ครั้ง — อ่านลองซ้ำได้อีก 1 ครั้ง รวมไม่เกิน 9 วินาที ก่อนถึงขีดจำกัด 10 วินาทีของ Vercel) กันค้างจนถูกตัดทิ้ง / อ่านข้อมูล (GET) ลองซ้ำ 1 ครั้งเมื่อเครือข่ายสะดุดหรือฐานข้อมูลตอบ 5xx
+// เขียนข้อมูล (POST/PATCH/DELETE) ไม่ลองซ้ำเอง (กันบันทึกซ้ำ) — ล้มเหลว/หมดเวลา = โยน error เหมือนเดิม (ตัวจัดการด้านนอกตอบ 500 และบันทึก log SB_FAIL ให้ค้นหาได้)
+const SB_TIMEOUT_MS = Number(process.env.SB_TIMEOUT_MS) || 4500;
 async function sb(path, options = {}) {
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
-    ...options,
-    headers: {
-      apikey: SERVICE_KEY,
-      Authorization: `Bearer ${SERVICE_KEY}`,
-      "Content-Type": "application/json",
-      ...(options.headers || {}),
-    },
-  });
-  const ct = res.headers.get("content-type") || "";
-  const body = ct.includes("application/json") ? await res.json() : null;
-  return { ok: res.ok, body };
+  const method = String(options.method || "GET").toUpperCase();
+  const attempts = method === "GET" ? 2 : 1;
+  let lastErr = null;
+  for (let i = 0; i < attempts; i++) {
+    const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), SB_TIMEOUT_MS);
+    const outer = options.signal; const onAbort = () => ctrl.abort();
+    if (outer) { if (outer.aborted) ctrl.abort(); else outer.addEventListener("abort", onAbort, { once: true }); }
+    try {
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+        ...options,
+        signal: ctrl.signal,
+        headers: {
+          apikey: SERVICE_KEY,
+          Authorization: `Bearer ${SERVICE_KEY}`,
+          "Content-Type": "application/json",
+          ...(options.headers || {}),
+        },
+      });
+      const ct = res.headers.get("content-type") || "";
+      let body = null;
+      if (ct.includes("application/json")) { try { body = await res.json(); } catch { body = null; } }
+      if (res.status >= 500 && i < attempts - 1) { lastErr = new Error(`HTTP ${res.status}`); continue; }
+      return { ok: res.ok, status: res.status, body };
+    } catch (e) {
+      lastErr = e;
+      if (outer && outer.aborted) break; // ผู้เรียกยกเลิกเอง (เช่นล็อกอิน LINE หมดเวลาของมันเอง) ไม่ลองซ้ำ
+    } finally { clearTimeout(timer); if (outer) outer.removeEventListener("abort", onAbort); }
+  }
+  const kind = lastErr && lastErr.name === "AbortError" ? "TIMEOUT" : "UNREACHABLE";
+  console.error("SB_FAIL", JSON.stringify({ kind, method, table: String(path).split("?")[0], message: lastErr && lastErr.message }));
+  const err = new Error(`SUPABASE_${kind}: ${method} ${String(path).split("?")[0]}`); err.code = `SUPABASE_${kind}`; throw err;
 }
 
 // สิทธิ์แพ็คเกจที่ถูกจองค้างไว้ (การจองของลูกค้าสถานะ "รอการยืนยัน" ที่ยังไม่ถูกหัก) — 60 นาที = 1 ครั้ง, 120 นาที = 2 ครั้ง
