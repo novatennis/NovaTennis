@@ -3402,6 +3402,8 @@ export default function AppV2() {
         saveAdminToken(data.token, adminRemember);
       } else if (res.status === 401) {
         showErr("รหัสผ่านไม่ถูกต้อง", 2500);
+      } else if (res.status === 429) {
+        showErr("ใส่รหัสผิดหลายครั้งเกินไป — รอสัก 10 นาทีแล้วลองใหม่", 9000);
       } else if (res.status === 500 && data?.error === "Server not configured") {
         showErr("เซิร์ฟเวอร์ยังไม่ได้ตั้งค่า ADMIN_PASSWORD (ตรวจ Environment Variables ที่ Vercel แล้ว Redeploy)", 9000);
       } else {
@@ -3687,6 +3689,16 @@ function AdminDashboard({ token, onLogout }) {
     setCustStats(null);
     const r = await callAdminAction("customerStats", token, { days });
     setCustStats(r?.stats ? r : { error: true });
+  };
+  // อันดับคนชวนเพื่อน (แท็บ "ชวนเพื่อน"): ช่วงเวลา + ผลลัพธ์จากเซิร์ฟเวอร์ { ranking: [...], summary: {...} } | { error }
+  const [refPeriod, setRefPeriod] = useState(0);
+  const [refData, setRefData] = useState(null);
+  const loadRefRanking = async (days) => {
+    setRefData(null);
+    try {
+      const r = await callAdminAction("referralRanking", token, { days });
+      setRefData(r?.ranking ? r : { error: true });
+    } catch { setRefData({ error: true }); }
   };
   const [loading, setLoading] = useState(true);
   const [date, setDate] = useState(toIso(new Date()));
@@ -4240,7 +4252,7 @@ const refTag = (b) => { // ชวนเพื่อนมาตี: ป้าย
 
   useEffect(() => { loadQueue(); }, []);
   useEffect(() => { loadBookings(); }, [date]);
-  useEffect(() => { if(tab==="discounts") loadDiscounts(); if(tab==="customers") { loadCustomers(); loadCustStats(custPeriod); } if(tab==="report") loadReport(); if(tab==="closures") loadBlocks(); if(tab==="packages") { loadPkgQueue(); loadAllPkgs(); } }, [tab]);
+  useEffect(() => { if(tab==="discounts") loadDiscounts(); if(tab==="customers") { loadCustomers(); loadCustStats(custPeriod); } if(tab==="referrals") loadRefRanking(refPeriod); if(tab==="report") loadReport(); if(tab==="closures") loadBlocks(); if(tab==="packages") { loadPkgQueue(); loadAllPkgs(); } }, [tab]);
 
   const updateStatus = async (id, status, packageId, groupId, coachOrderId) => {
     const msg = status === "confirmed"
@@ -4351,7 +4363,7 @@ const refTag = (b) => { // ชวนเพื่อนมาตี: ป้าย
         </header>
 
         <div style={{background:"#fff",borderBottom:"1px solid var(--dv)",display:"flex",padding:"0 20px",overflowX:"auto"}}>
-          {[["availability","🟢 ตารางว่าง"],["bookings","📋 การจอง"],["newbooking","➕ จองแทน"],["sell","🛒 ขายให้ลูกค้า"],["packages","🎟 แพ็คเกจ"],["coach","👤 โค้ช"],["closures","🚫 ปิดสนาม"],["report","📊 รายงาน"],["discounts","🏷 ส่วนลด"],["customers","👥 ลูกค้า"]].map(([id,label]) => (
+          {[["availability","🟢 ตารางว่าง"],["bookings","📋 การจอง"],["newbooking","➕ จองแทน"],["sell","🛒 ขายให้ลูกค้า"],["packages","🎟 แพ็คเกจ"],["coach","👤 โค้ช"],["closures","🚫 ปิดสนาม"],["report","📊 รายงาน"],["discounts","🏷 ส่วนลด"],["customers","👥 ลูกค้า"],["referrals","👫 ชวนเพื่อน"]].map(([id,label]) => (
             <button key={id} onClick={() => setTab(id)} style={{padding:"13px 16px",background:"none",border:"none",borderBottom:tab===id?"2.5px solid var(--or)":"2.5px solid transparent",color:tab===id?"var(--or)":"var(--mu)",fontWeight:tab===id?700:400,fontSize:14,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif",whiteSpace:"nowrap"}}>
               {label}
             </button>
@@ -5266,6 +5278,64 @@ const refTag = (b) => { // ชวนเพื่อนมาตี: ป้าย
               </div>
             </div>
           )}
+
+          {tab==="referrals" && (() => {
+            const sm = refData?.summary || null;
+            const rk = refData?.ranking || [];
+            const periodLabel = refPeriod === 0 ? "ทั้งหมด" : `${refPeriod} วันล่าสุด`;
+            const fmtT = (iso) => { try { return parseUtc(iso).toLocaleDateString("th-TH", { day: "numeric", month: "short", year: "2-digit" }); } catch { return "-"; } };
+            const Kp = ({ label, value, sub }) => (
+              <div style={{background:"#fff",border:"1.5px solid var(--dv)",borderRadius:12,padding:"10px 12px"}}>
+                <span style={{display:"block",fontSize:11.5,color:"var(--mu)",fontWeight:600}}>{label}</span>
+                <span style={{display:"block",fontSize:24,fontWeight:800,color:"var(--br)",lineHeight:1.2}}>{value}</span>
+                {sub && <span style={{display:"block",fontSize:11,color:"var(--mu)"}}>{sub}</span>}
+              </div>
+            );
+            return (
+              <div data-testid="admin-referrals">
+                <div style={{display:"flex",gap:8,alignItems:"center",marginBottom:12,flexWrap:"wrap"}}>
+                  <span style={{fontSize:12.5,fontWeight:700,color:"var(--br)"}}>ช่วงเวลา (นับตามวันที่ชวน):</span>
+                  {[[7, "7 วัน"], [30, "30 วัน"], [90, "90 วัน"], [0, "ทั้งหมด"]].map(([d, label]) => (
+                    <button key={d} onClick={() => { setRefPeriod(d); loadRefRanking(d); }} style={{padding:"6px 14px",borderRadius:20,border:`1.5px solid ${refPeriod === d ? "var(--or)" : "var(--dv)"}`,background:refPeriod === d ? "var(--or)" : "#fff",color:refPeriod === d ? "#fff" : "var(--mu)",fontWeight:700,fontSize:12.5,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif"}}>{label}</button>
+                  ))}
+                  <button onClick={() => loadRefRanking(refPeriod)} style={{padding:"6px 12px",borderRadius:20,border:"1.5px solid var(--dv)",background:"#fff",color:"var(--mu)",fontSize:12.5,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif"}}>↻ รีเฟรช</button>
+                </div>
+                {refData?.error && <p style={{fontSize:13,color:"#c0392b",marginBottom:12}}>โหลดอันดับไม่สำเร็จ — ถ้ายังไม่เคยรันไฟล์ add-referrals-table.sql ใน Supabase ให้รันก่อน แล้วกด "รีเฟรช"</p>}
+                {sm && (
+                  <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:10,marginBottom:14}}>
+                    <Kp label={`คนที่ชวน (${periodLabel})`} value={sm.inviters} sub={`ชวนรวม ${sm.invited} คน`} />
+                    <Kp label="✅ เพื่อนมาจองแล้ว" value={sm.rewarded} sub={`แจกแพ็คเกจฟรี ${sm.packagesGiven} ใบ`} />
+                    <Kp label="⏳ รอเพื่อนมาจอง" value={sm.waiting} sub="ยังไม่ได้รับสิทธิ์" />
+                    <Kp label="✖ ยกเลิก/เรียกคืน" value={sm.dropped} sub="ไม่นับในอันดับ" />
+                  </div>
+                )}
+                <div style={{background:"#fff",borderRadius:12,border:"1px solid var(--dv)",overflow:"auto",boxShadow:"var(--sh)"}}>
+                  {refData === null ? <p style={{padding:24,textAlign:"center",color:"var(--mu)"}}>⏳ กำลังโหลด...</p>
+                    : rk.length === 0 ? <p style={{padding:24,textAlign:"center",color:"var(--mu)"}}>{refData?.error ? "-" : `ยังไม่มีรายการชวนเพื่อน (${periodLabel})`}</p> : (
+                    <table className="adm-table" data-testid="admin-referrals-table">
+                      <thead><tr style={{whiteSpace:"nowrap"}}><th>#</th><th>ชื่อ</th><th>เบอร์โทร</th><th>ชวนรวม</th><th>เพื่อนมาจองแล้ว</th><th>รอเพื่อน</th><th>ยกเลิก</th><th>ชวนล่าสุด</th><th></th></tr></thead>
+                      <tbody>
+                        {rk.map((x, i) => (
+                          <tr key={x.phone}>
+                            <td style={{color:"var(--mu)",whiteSpace:"nowrap"}}>{["🥇", "🥈", "🥉"][i] || i + 1}</td>
+                            <td style={{fontWeight:600,minWidth:140}}>{x.name || <span style={{color:"var(--mu)",fontWeight:400}}>-</span>}</td>
+                            <td style={{fontFamily:"monospace"}}>{x.phone}</td>
+                            <td style={{fontWeight:700}}>{x.invited}</td>
+                            <td style={{fontWeight:800,color:"#1b5e3c"}}>{x.rewarded}</td>
+                            <td>{x.waiting}</td>
+                            <td style={{color:"var(--mu)"}}>{x.dropped}</td>
+                            <td style={{whiteSpace:"nowrap",fontSize:12.5}}>{x.lastTime ? fmtT(x.lastTime) : "-"}</td>
+                            <td><button onClick={() => openHistory(x.phone)} style={{padding:"4px 9px",borderRadius:6,border:"1px solid var(--or)",background:"var(--or-bg)",color:"var(--or)",fontWeight:700,fontSize:11.5,cursor:"pointer",whiteSpace:"nowrap",fontFamily:"'Noto Sans Thai',sans-serif"}}>ประวัติ</button></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+                <p style={{fontSize:11.5,color:"var(--mu)",marginTop:10,lineHeight:1.6}}>เรียงตาม "เพื่อนมาจองแล้ว" มากสุดก่อน • นับ 1 รายการต่อการจองที่มีการใส่เบอร์เพื่อน • เพื่อนคนเดิมถูกชวนซ้ำไม่ได้</p>
+              </div>
+            );
+          })()}
 
           {tab==="customers" && (() => {
             const q = custQuery.trim().toLowerCase();
