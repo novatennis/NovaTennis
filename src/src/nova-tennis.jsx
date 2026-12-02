@@ -199,10 +199,11 @@ const db = {
   async lineMe(session) { return callBookingAction("lineMe", { session }); },
   async lineLinkPhone(session, name, phone) { return callBookingAction("lineLinkPhone", { session, name, phone }); },
   async recordSource(kind, id, utm) { await callBookingAction("recordSource", { kind, id, utm }); },
-  async checkFirstTime(phone, bookingDate) {
+  async firstTimeInfo(phone, bookingDate) { // { price: ราคาโปรจองครั้งแรก หรือ null ถ้าไม่เข้าเงื่อนไข, invited: เบอร์นี้ถูกเพื่อนชวนมาตี (จึงไม่ได้โปรจองครั้งแรก) }
     const result = await callBookingAction("checkFirstTime", { phone, bookingDate });
-    return result?.eligible ? result.price : null; // null = ไม่เข้าเงื่อนไข
+    return { price: result?.eligible ? result.price : null, invited: !!result?.invited };
   },
+  async checkFirstTime(phone, bookingDate) { return (await this.firstTimeInfo(phone, bookingDate)).price; }, // null = ไม่เข้าเงื่อนไข
   // บันทึกสลิปกับรายการ: คืนแถวที่อัปเดต (สำเร็จ) หรือ { _error: รหัสสาเหตุ } — ลองซ้ำเองสูงสุด 3 ครั้งเมื่อเป็นปัญหาชั่วคราว (เซิร์ฟเวอร์ทำซ้ำได้ปลอดภัย: ไม่แจ้งแอดมินซ้ำ ไม่ย้อนสถานะ)
   async updateSlip(id, slipUrl) { return slipCall("updateSlip", { bookingId: id, slipUrl }, "booking"); },
   async cancelPending(id) {
@@ -1004,6 +1005,48 @@ function Promo1111Section({ lang = "th", selected, onSelect, msLeft }) {
   );
 }
 
+// แบนเนอร์โปร "ชวนเพื่อนมาตีฟรี" ที่หน้าแรก — แนวนอน กว้างเท่ารูปสนามแต่เตี้ยกว่า / แตะที่แบนเนอร์ = ไปหน้าจองสนาม (ช่องใส่เบอร์เพื่อนอยู่ที่หน้ายืนยันการจอง) / กด "ดูเงื่อนไข" เพื่อดูรายละเอียด
+function ReferralBanner({ lang = "th", onClick }) {
+  const th = lang === "th";
+  const [open, setOpen] = useState(false);
+  const terms = th ? [
+    "จองสนามตั้งแต่ 60 นาทีขึ้นไป (จ่ายเงินจริง) แล้วใส่เบอร์เพื่อนในหน้ายืนยันการจอง",
+    "เพื่อนต้องเป็นเบอร์ใหม่ ยังไม่เคยจองหรือมีแพ็คเกจ และถูกชวนได้ครั้งเดียว",
+    "เพื่อนต้องจองครั้งแรก 60 / 90 / 120 นาที ในราคาปกติ (คนที่ถูกชวนไม่ได้ราคาโปรจองครั้งแรก)",
+    "เมื่อแอดมินยืนยันการจองของคุณ และการจองครั้งแรกของเพื่อน ทั้งสองคนได้แพ็คเกจฟรี 60 นาที คนละ 1 ใบ",
+    "ใช้ได้ทุกวัน ทุกเวลา ไม่มีวันหมดอายุ • การจอง 30 นาทีไม่เข้าร่วมโปรนี้",
+  ] : [
+    "Book 60 minutes or more (paid) and enter your friend's number on the confirm page.",
+    "Your friend must be a new number — no previous booking or package — and can be invited only once.",
+    "Your friend's first booking must be 60 / 90 / 120 minutes at the regular price (invited friends don't get the first-booking offer).",
+    "Once your booking and your friend's first booking are confirmed, you each get one free 60-minute package.",
+    "Valid any day, any time, no expiry • 30-minute bookings don't qualify.",
+  ];
+  return (
+    <div data-testid="ref-banner" style={{position:"relative",marginTop:12,borderRadius:16,overflow:"hidden",color:"#fff",background:"linear-gradient(110deg,#663924 0%,#8a4a2a 48%,#F47E1F 140%)",boxShadow:"0 8px 24px rgba(102,57,36,.28)"}}>
+      <span style={{position:"absolute",top:-34,right:-24,width:110,height:110,borderRadius:"50%",background:"rgba(255,255,255,.08)",pointerEvents:"none"}} />
+      <span style={{position:"absolute",bottom:-46,left:56,width:120,height:120,borderRadius:"50%",background:"rgba(255,255,255,.06)",pointerEvents:"none"}} />
+      <span style={{position:"absolute",bottom:(open ? undefined : 7),top:(open ? 70 : undefined),right:12,background:"#FFD54A",color:"#5A3A00",borderRadius:20,padding:"1px 8px",fontSize:10,fontWeight:800,letterSpacing:.2,pointerEvents:"none"}}>🎁 {th ? "โปรใหม่" : "NEW"}</span>
+      <button onClick={onClick} data-testid="ref-banner-go" style={{position:"relative",display:"flex",alignItems:"center",gap:12,width:"100%",padding:"12px 12px 4px",border:"none",background:"none",color:"inherit",textAlign:"left",cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif"}}>
+        <span style={{flexShrink:0,width:52,height:52,borderRadius:"50%",background:"rgba(255,255,255,.2)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:27,boxShadow:"inset 0 0 0 2px rgba(255,255,255,.35)"}}>👫</span>
+        <span style={{flex:1,minWidth:0}}>
+          <span style={{display:"block",fontSize:17,fontWeight:800,lineHeight:1.2}}>{th ? "ชวนเพื่อนมาตี ฟรี 1 ชั่วโมง!" : "Bring a friend — 1 hour FREE!"}</span>
+          <span style={{display:"block",fontSize:12,opacity:.93,marginTop:2,lineHeight:1.35}}>{th ? "คุณและเพื่อนรับแพ็คเกจฟรีคนละ 1 ชม." : "You and your friend each get 1 free hour"}</span>
+        </span>
+        <span aria-hidden="true" style={{flexShrink:0,fontSize:26,fontWeight:800,lineHeight:1}}>›</span>
+      </button>
+      <button onClick={() => setOpen(v => !v)} data-testid="ref-banner-terms-toggle" aria-expanded={open} style={{position:"relative",display:"block",width:"100%",padding:"1px 12px 8px 76px",border:"none",background:"none",color:"rgba(255,255,255,.88)",textAlign:"left",fontSize:11,fontWeight:700,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif"}}>
+        {open ? "▲ " : "▼ "}{th ? (open ? "ซ่อนเงื่อนไข" : "ดูเงื่อนไข") : (open ? "Hide conditions" : "View conditions")}
+      </button>
+      {open && (
+        <ol data-testid="ref-banner-terms" style={{position:"relative",margin:0,padding:"2px 16px 14px 36px",fontSize:11.5,lineHeight:1.65,background:"rgba(0,0,0,.18)"}}>
+          {terms.map((x, i) => <li key={i} style={{marginTop:i ? 3 : 8}}>{x}</li>)}
+        </ol>
+      )}
+    </div>
+  );
+}
+
 function HomePage({ goBook, goPackage, goCoach, lang="th" }) {
   const promo = usePromo1111();
   const t = T[lang];
@@ -1064,14 +1107,16 @@ function HomePage({ goBook, goPackage, goCoach, lang="th" }) {
 
   return (
     <div style={{paddingBottom:90}}>
-      <div style={{background:"linear-gradient(160deg,#fff 0%,var(--cr) 55%,var(--cr2) 100%)",padding:"36px 24px 0",textAlign:"center"}}>
-        <NovaLogo width={180} />
-        <p style={{color:"var(--mu)",fontSize:13.5,margin:"8px 0 16px"}}>{lang==="th"?"สนามออโต้เทนนิสในร่ม • ระบบปรับอากาศ • พร้อมรองรับทุกระดับ":"Indoor auto Tennis • Air Conditioned • All Levels Welcome"}</p>
-        <img {...webpFirst("/court-photo.png")} alt="NOVA Tennis Court" decoding="async" style={{width:"100%",maxWidth:520,borderRadius:16,boxShadow:"0 8px 30px rgba(102,57,36,.18)",display:"block",margin:"0 auto"}} />
-        <div style={{height:16}} />
+      <div style={{background:"linear-gradient(160deg,#fff 0%,var(--cr) 55%,var(--cr2) 100%)",padding:"14px 16px 16px"}}>
+        <div data-testid="home-hero" style={{maxWidth:520,margin:"0 auto"}}>
+          <img {...webpFirst("/court-photo.png")} alt="NOVA Tennis Court" decoding="async" style={{width:"100%",maxWidth:520,borderRadius:16,boxShadow:"0 8px 30px rgba(102,57,36,.18)",display:"block",margin:"0 auto"}} />
+          <button className="btn-primary" data-testid="home-book" onClick={goBook} style={{marginTop:14}}>{t.bookNow}</button>
+          <ReferralBanner lang={lang} onClick={goBook} />
+          <p data-testid="home-tagline" style={{color:"var(--mu)",fontSize:12.5,textAlign:"center",margin:"12px 0 0"}}>{lang==="th"?"สนามออโต้เทนนิสในร่ม • ระบบปรับอากาศ • พร้อมรองรับทุกระดับ":"Indoor auto Tennis • Air Conditioned • All Levels Welcome"}</p>
+        </div>
       </div>
 
-      <div style={{padding:"18px 16px 0"}}>
+      <div style={{padding: inPromo ? "18px 16px 0" : 0}}>
         {inPromo && (
           <div style={{position:"relative",borderRadius:18,padding:"22px 20px",marginBottom:14,background:"linear-gradient(135deg,#663924 0%,#8a4a2a 55%,#F47E1F 130%)",boxShadow:"0 10px 34px rgba(102,57,36,.35)",overflow:"hidden",color:"#fff"}}>
             <div style={{position:"absolute",top:-30,right:-30,width:120,height:120,borderRadius:"50%",background:"rgba(255,255,255,.08)"}} />
@@ -1101,7 +1146,6 @@ function HomePage({ goBook, goPackage, goCoach, lang="th" }) {
             <p style={{fontSize:10.5,opacity:.7,marginTop:10}}>{lang==="th"?"ราคาต่อ 60 นาที — เลือกระยะเวลาอื่นได้ในหน้าจอง":"Price per 60 min — other durations available when booking"}</p>
           </div>
         )}
-        <button className="btn-primary" onClick={goBook}>{t.bookNow}</button>
       </div>
 
       {/* โปรจองครั้งแรก (ถาวร ไม่มีวันหมดอายุ) + แพ็คเกจ: ปกติวางคู่กัน / ช่วงโปร 11.11 แบนเนอร์ไฟอยู่บนสุด แล้วตามด้วยแถบโปรจองครั้งแรก */}
@@ -1112,7 +1156,7 @@ function HomePage({ goBook, goPackage, goCoach, lang="th" }) {
         const cta = (color) => ({ display:"block", textAlign:"center", background:"#fff", color, fontWeight:800, fontSize:14, padding:"9px 6px", borderRadius:22, boxShadow:"0 3px 10px rgba(0,0,0,.22)" });
         const note = (
           <p data-testid="first-time-note" style={{fontSize:10.5,color:"var(--mu)",marginTop:8,lineHeight:1.5}}>
-            {th ? "* โปรจองครั้งแรก: ลูกค้าใหม่ • จอง 60 นาที • 1 สนาม • 1 สิทธิ์ต่อ 1 คน • ไม่ร่วมกับโค้ดส่วนลดหรือแพ็คเกจ" : "* First-booking offer: new customers • 60 min • 1 court • one per customer • cannot combine with discount codes or packages"}
+            {th ? "* โปรจองครั้งแรก: ลูกค้าใหม่ • จอง 60 นาที • 1 สนาม • 1 สิทธิ์ต่อ 1 คน • ไม่ใช้กับเบอร์ที่ถูกเพื่อนชวนมาตี • ไม่ร่วมกับแพ็คเกจ (ถ้ามีโค้ดส่วนลด ระบบใช้ราคาที่ถูกกว่าให้)" : "* First-booking offer: new customers • 60 min • 1 court • one per customer • not valid for numbers invited via bring-a-friend • cannot combine with packages (with a discount code we apply whichever price is lower)"}
           </p>
         );
         if (promo.active) return (
@@ -1578,16 +1622,17 @@ function CheckoutPage({ booking, onCancel, onConfirm, onConfirmWithPackage, onCo
 
   // โปรโมชั่นจองครั้งแรก — เฉพาะ 60 นาที และยังไม่เคยจองที่ไม่ถูกยกเลิกมาก่อนเลย (เซิร์ฟเวอร์เป็นคนชี้ขาดตอนยืนยันจริงอีกชั้น)
   const [firstTimePrice, setFirstTimePrice] = useState(null);
+  const [invitedFriend, setInvitedFriend] = useState(false);   // เบอร์นี้ถูกเพื่อนชวนมาตี → ไม่ได้โปรจองครั้งแรก (จองครั้งแรกในราคาปกติ)
   const [friendPhone, setFriendPhone] = useState("");   // ชวนเพื่อนมาตี: เบอร์เพื่อน (ไม่บังคับ)
   const [friendChk, setFriendChk] = useState({ status: "idle", reason: "" });
   const [ftChecking, setFtChecking] = useState(false); // กำลังเช็คสิทธิ์โปรอยู่ — ยังไม่ให้กดยืนยัน กันราคาที่เห็นไม่ตรงกับที่ระบบคิดจริง
   useEffect(() => {
-    setFirstTimePrice(null);
-    if (!phoneOk || slot.durationMinutes !== 60 || isGroup) { setFtChecking(false); return; }
+    setFirstTimePrice(null); setInvitedFriend(false);
+    if (!phoneOk || slot.durationMinutes < 60 || isGroup) { setFtChecking(false); return; }
     let cancelled = false;
     setFtChecking(true);
-    db.checkFirstTime(phone, toIso(date))
-      .then(price => { if (!cancelled) setFirstTimePrice(price); })
+    db.firstTimeInfo(phone, toIso(date))
+      .then(r => { if (!cancelled) { setFirstTimePrice(slot.durationMinutes === 60 ? r.price : null); setInvitedFriend(!!r.invited); } })
       .catch(() => {})
       .finally(() => { if (!cancelled) setFtChecking(false); });
     return () => { cancelled = true; };
@@ -1734,6 +1779,14 @@ function CheckoutPage({ booking, onCancel, onConfirm, onConfirmWithPackage, onCo
         )}
         {!matchedPkg && pkgNote && (
           <p style={{fontSize:12,color:"#8a5a00",background:"rgba(255,213,74,.28)",borderRadius:10,padding:"9px 11px",lineHeight:1.6}}>🎟 {pkgNote}</p>
+        )}
+        {!useCredit && invitedFriend && !isGroup && (
+          <div data-testid="invited-note" style={{padding:"12px 14px",borderRadius:10,border:"1.5px solid rgba(94,151,174,.55)",background:"rgba(94,151,174,.09)",fontSize:12.5,lineHeight:1.65,color:"var(--br)"}}>
+            <p style={{fontWeight:700,marginBottom:2}}>🎁 {lang==="th" ? "คุณถูกเพื่อนชวนมาตี" : "You were invited by a friend"}</p>
+            <p>{lang==="th"
+              ? "การจองครั้งแรกของคุณเป็นราคาปกติ (ไม่ใช้โปรจองครั้งแรก) — จองตั้งแต่ 60 นาทีขึ้นไป เมื่อแอดมินยืนยัน คุณและเพื่อนจะได้แพ็คเกจฟรีคนละ 1 ชั่วโมง"
+              : "Your first booking is at the regular price (the first-booking offer doesn't apply). Book 60 minutes or more — once confirmed, you and your friend each get a free 1-hour package."}</p>
+          </div>
         )}
         {!useCredit && firstTimeEligible && (
           <div style={{display:"flex",gap:10,alignItems:"flex-start",padding:"13px 14px",borderRadius:10,border:"1.5px solid #2d7a4f",background:"rgba(45,122,79,.08)"}}>
