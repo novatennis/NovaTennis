@@ -1749,8 +1749,8 @@ function CheckoutPage({ booking, onCancel, onConfirm, onConfirmWithPackage, onCo
             <p style={{fontSize:13.5,fontWeight:700,color:"var(--br)"}}>👫 {lang==="th" ? "ชวนเพื่อนมาตี (ไม่บังคับ)" : "Bring a friend (optional)"}</p>
             <p style={{fontSize:12,color:"var(--mu)",lineHeight:1.6,margin:"4px 0 9px"}}>
               {lang==="th"
-                ? "ใส่เบอร์เพื่อนที่ชวนมาตี — เมื่อแอดมินยืนยันการจองนี้ และเพื่อนจองครั้งแรกสำเร็จ คุณและเพื่อนจะได้แพ็คเกจฟรีคนละ 1 ชั่วโมง (60 นาที) ใช้ได้ทุกวัน ทุกเวลา ไม่มีวันหมดอายุ"
-                : "Enter your friend's number — once this booking is confirmed and your friend completes their first booking, you both get a free 1-hour (60 min) package, valid any day/time, no expiry."}
+                ? "ใส่เบอร์เพื่อนที่ชวนมาตี — เมื่อแอดมินยืนยันการจองนี้ และเพื่อนจองครั้งแรกสำเร็จ คุณและเพื่อนจะได้แพ็คเกจฟรีคนละ 1 ชั่วโมง (60 นาที) ใช้ได้ทุกวัน ทุกเวลา ไม่มีวันหมดอายุ • เพื่อนต้องจองครั้งแรกตั้งแต่ 60 นาทีขึ้นไป (จอง 30 นาทีไม่นับ)"
+                : "Enter your friend's number — once this booking is confirmed and your friend completes their first booking, you both get a free 1-hour (60 min) package, valid any day/time, no expiry. Your friend's first booking must be 60 minutes or more (30 minutes doesn't count)."}
             </p>
             <input data-testid="friend-phone" inputMode="numeric" value={friendPhone} onChange={e => setFriendPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
               placeholder={lang==="th" ? "เบอร์เพื่อน 10 หลัก" : "Friend's phone (10 digits)"}
@@ -1995,7 +1995,7 @@ function PaymentPage({ booking, customer, onDone, lang="th", resumeBooking, onCr
           <p style={{fontSize:12,color:"#2d7a4f",marginTop:8}}>🏷 {t.saveDiscount} ฿{discountAmount.toLocaleString()}</p>
         )}
         {customer.referralPhone && (
-          <p data-testid="payment-referral" style={{fontSize:12,color:"#2d5f8a",marginTop:8,lineHeight:1.6}}>👫 {lang==="th" ? `ชวนเพื่อน ${maskPhone(customer.referralPhone)} — เมื่อแอดมินยืนยันการจองนี้ และเพื่อนจองครั้งแรกสำเร็จ คุณและเพื่อนจะได้แพ็คเกจฟรีคนละ 1 ชั่วโมง` : `Friend ${maskPhone(customer.referralPhone)} — free 1-hour packages for you both after this booking is confirmed and your friend completes their first booking.`}</p>
+          <p data-testid="payment-referral" style={{fontSize:12,color:"#2d5f8a",marginTop:8,lineHeight:1.6}}>👫 {lang==="th" ? `ชวนเพื่อน ${maskPhone(customer.referralPhone)} — เมื่อแอดมินยืนยันการจองนี้ และเพื่อนจองครั้งแรกสำเร็จ คุณและเพื่อนจะได้แพ็คเกจฟรีคนละ 1 ชั่วโมง (เพื่อนต้องจองครั้งแรกตั้งแต่ 60 นาทีขึ้นไป)` : `Friend ${maskPhone(customer.referralPhone)} — free 1-hour packages for you both after this booking is confirmed and your friend completes their first booking (60 minutes or more).`}</p>
         )}
       </div>
 
