@@ -1357,7 +1357,7 @@ export default async function handler(req, res) {
         if (promoPrice == null) { res.status(200).json({ eligible: false }); return; }
         let eligible = await isFirstTimeCustomer(phone), invited = false;
         if (eligible && await isInvitedFriend(phone)) { eligible = false; invited = true; } // ถูกเพื่อนชวนมา → ไม่ใช่ "ลูกค้าใหม่จองครั้งแรก" ของโปรนี้
-        res.status(200).json({ eligible, price: promoPrice, ...(invited && me.phone === phone ? { invited: true } : {}) }); // บอกว่า "ถูกชวน" เฉพาะเมื่อถามเบอร์ของตัวเอง (ไม่เปิดเผยสถานะของเบอร์คนอื่น)
+        res.status(200).json({ eligible, price: promoPrice, weekday: FIRST_TIME_PROMO.weekday, weekend: FIRST_TIME_PROMO.weekend, ...(invited && me.phone === phone ? { invited: true } : {}) }); // บอกว่า "ถูกชวน" เฉพาะเมื่อถามเบอร์ของตัวเอง (ไม่เปิดเผยสถานะของเบอร์คนอื่น)
         return;
       }
 
