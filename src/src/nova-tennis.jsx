@@ -201,7 +201,7 @@ const db = {
   async recordSource(kind, id, utm) { await callBookingAction("recordSource", { kind, id, utm }); },
   async firstTimeInfo(phone, bookingDate) { // { price: ราคาโปรจองครั้งแรก หรือ null ถ้าไม่เข้าเงื่อนไข, invited: เบอร์นี้ถูกเพื่อนชวนมาตี (จึงไม่ได้โปรจองครั้งแรก) }
     const result = await callBookingAction("checkFirstTime", { phone, bookingDate });
-    return { price: result?.eligible ? result.price : null, invited: !!result?.invited };
+    return { price: result?.eligible ? result.price : null, invited: !!result?.invited, eligible: !!result?.eligible, weekday: Number(result?.weekday) || null, weekend: Number(result?.weekend) || null };
   },
   async checkFirstTime(phone, bookingDate) { return (await this.firstTimeInfo(phone, bookingDate)).price; }, // null = ไม่เข้าเงื่อนไข
   // บันทึกสลิปกับรายการ: คืนแถวที่อัปเดต (สำเร็จ) หรือ { _error: รหัสสาเหตุ } — ลองซ้ำเองสูงสุด 3 ครั้งเมื่อเป็นปัญหาชั่วคราว (เซิร์ฟเวอร์ทำซ้ำได้ปลอดภัย: ไม่แจ้งแอดมินซ้ำ ไม่ย้อนสถานะ)
@@ -217,6 +217,11 @@ const db = {
   async myBookings(phone) {
     const { bookings } = await callBookingAction("myBookings", { phone });
     return bookings || [];
+  },
+  async myBookingsChecked(phone) { // แยก "ไม่พบการจอง" ออกจาก "ค้นหาไม่ได้" (ยังไม่ล็อกอิน/ไม่ใช่เบอร์ของบัญชีนี้/เครือข่ายขัดข้อง) — คืน { bookings } หรือ { error }
+    const r = await callBookingAction("myBookings", { phone });
+    if (r?.error) return { error: r.error };
+    return { bookings: Array.isArray(r?.bookings) ? r.bookings : [] };
   },
   // อัปโหลดไฟล์สลิปขึ้น Supabase Storage โดยตรง (คนละระบบสิทธิ์กับตารางข้อมูล ไม่กระทบความปลอดภัยของข้อมูลลูกค้า)
   // คืนค่า: ลิงก์ (สำเร็จ) / { error: "bad_type" | "too_big" } (ไฟล์ไม่ผ่านเงื่อนไข) / { error: "upload_failed", http } (อัปโหลดไม่สำเร็จ: http 0 = เครือข่ายหลุด, -1 = หมดเวลา)
@@ -1381,7 +1386,7 @@ function Calendar({ selected, onSelect, lang="th" }) {
   );
 }
 
-function BookingPage({ onProceed, lang="th" }) {
+function BookingPage({ onProceed, lang="th", firstTime=null }) {
   const t = T[lang];
   const [date, setDate] = useState(null);
   const [courts, setCourts] = useState([]); // เลือกได้ 1 หรือ 2 สนาม (2 สนาม = จองพร้อมกัน โอนครั้งเดียว)
@@ -1392,6 +1397,14 @@ function BookingPage({ onProceed, lang="th" }) {
   const isGroup = courts.length > 1;
   const ready = date && courts.length > 0 && duration && slot;
   const selKey = courts.map(c => c.courtId).sort().join(",");
+  // ราคาโปรจองครั้งแรกของวันที่เลือก (ลูกค้าใหม่ • 60 นาที • 1 สนาม) — แสดงให้เห็นตั้งแต่หน้าเลือกเวลา ราคาจริงเซิร์ฟเวอร์คิดซ้ำอีกชั้นตอนจอง
+  const ftPromo = (() => {
+    if (!firstTime?.eligible || !date || duration !== 60 || courts.length !== 1) return null;
+    const dow = date.getDay();
+    const v = (dow === 0 || dow === 6) ? firstTime.weekend : firstTime.weekday;
+    return Number.isFinite(v) && v > 0 ? v : null;
+  })();
+  const slotPromo = (ts) => (ftPromo != null && ftPromo < ts.price) ? ftPromo : null;
 
   const toggleCourt = (c) => {
     setCourts(prev => prev.some(x => x.courtId === c.courtId) ? prev.filter(x => x.courtId !== c.courtId) : [...prev, c]);
@@ -1451,6 +1464,22 @@ function BookingPage({ onProceed, lang="th" }) {
 
   return (
     <div style={{padding:"20px 16px 100px",display:"flex",flexDirection:"column",gap:22}} className="fu">
+      {firstTime?.eligible && firstTime.weekday && firstTime.weekend && (
+        <div data-testid="ft-banner" style={{display:"flex",gap:11,alignItems:"flex-start",padding:"13px 14px",borderRadius:12,border:"1.5px solid #2d7a4f",background:"rgba(45,122,79,.09)"}}>
+          <span style={{fontSize:24,lineHeight:1}}>🎉</span>
+          <div>
+            <p style={{fontSize:14,fontWeight:800,color:"#1f6b41"}}>{lang==="th" ? "คุณเป็นลูกค้าใหม่ — จองครั้งแรกราคาพิเศษ" : "New customer — special first-booking price"}</p>
+            <p style={{fontSize:13,color:"var(--br)",fontWeight:700,marginTop:3}}>{lang==="th" ? `60 นาที • 1 สนาม: จันทร์–ศุกร์ ฿${firstTime.weekday} • เสาร์–อาทิตย์ ฿${firstTime.weekend}` : `60 min • 1 court: Mon–Fri ฿${firstTime.weekday} • Sat–Sun ฿${firstTime.weekend}`}</p>
+            <p style={{fontSize:11.5,color:"var(--mu)",lineHeight:1.6,marginTop:3}}>{lang==="th" ? "ระบบคิดราคานี้ให้อัตโนมัติในหน้าชำระเงิน (ถ้าชวนเพื่อนมาด้วยจะเป็นราคาปกติ)" : "Applied automatically at checkout (if you bring a friend, the regular price applies)."}</p>
+          </div>
+        </div>
+      )}
+      {firstTime?.invited && (
+        <div data-testid="ft-invited" style={{padding:"12px 14px",borderRadius:12,border:"1.5px solid rgba(94,151,174,.55)",background:"rgba(94,151,174,.09)",fontSize:12.5,lineHeight:1.65,color:"var(--br)"}}>
+          <p style={{fontWeight:700,marginBottom:2}}>🎁 {lang==="th" ? "คุณถูกเพื่อนชวนมาตี" : "You were invited by a friend"}</p>
+          <p>{lang==="th" ? "การจองครั้งแรกของคุณเป็นราคาปกติ (ไม่ใช้โปรจองครั้งแรก) — จองตั้งแต่ 60 นาทีขึ้นไป เมื่อแอดมินยืนยัน คุณและเพื่อนจะได้แพ็คเกจฟรีคนละ 1 ชั่วโมง" : "Your first booking is at the regular price. Book 60 minutes or more — once confirmed, you and your friend each get a free 1-hour package."}</p>
+        </div>
+      )}
       <section>
         <StepHead n="1" label={t.selectDate} />
         <Calendar selected={date} onSelect={d => { setDate(d); setSlot(null); }} lang={lang} />
@@ -1503,6 +1532,9 @@ function BookingPage({ onProceed, lang="th" }) {
             );
           })}
         </div>
+        {firstTime?.eligible && duration && duration !== 60 && !isGroup && (
+          <p data-testid="ft-dur-note" style={{fontSize:11.5,color:"#1f6b41",marginTop:8,lineHeight:1.6}}>🎉 {lang==="th" ? "ราคาโปรลูกค้าใหม่ใช้กับการจอง 60 นาทีเท่านั้น" : "The new-customer price applies to 60-minute bookings only."}</p>
+        )}
       </section>
       <section>
         <StepHead n="4" label={t.selectTime} />
@@ -1528,6 +1560,7 @@ function BookingPage({ onProceed, lang="th" }) {
               <Dot color="var(--or)" label={`฿${availableSlots.find(s=>!s.peak)?.price ?? "-"} · Off Peak${isGroup?(lang==="th"?" (รวม 2 สนาม)":" (both courts)"):""}`} />
               <Dot color="var(--bl)" label={`฿${availableSlots.find(s=>s.peak)?.price ?? "-"} · Peak${isGroup?(lang==="th"?" (รวม 2 สนาม)":" (both courts)"):""}`} />
             </div>
+            {ftPromo != null && <p data-testid="ft-slot-note" style={{fontSize:12,color:"#1f6b41",fontWeight:700,marginBottom:6}}>🎉 {lang==="th" ? "ราคาสีเขียว = ราคาโปรลูกค้าใหม่ของคุณ" : "Green price = your new-customer price"}</p>}
             <p style={{fontSize:12,color:"var(--mu)",marginBottom:8}}>{lang==="th" ? `แตะเวลาเริ่ม — เล่นต่อเนื่อง ${duration} นาที` : `Tap a start time — ${duration} minutes of play`}</p>
             <div data-testid="slot-grid" style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(78px,1fr))",gap:8}}>
               {availableSlots.map(ts => {
@@ -1536,7 +1569,9 @@ function BookingPage({ onProceed, lang="th" }) {
                   <button key={ts.startMin} data-testid={`slot-${ts.startMin}`} aria-pressed={isSel} onClick={() => setSlot(ts)}
                     style={{padding:"6px 4px 5px",borderRadius:10,border:`1.5px solid ${isSel?"var(--or)":"var(--dv)"}`,background:isSel?"var(--or-bg)":"#fff",boxShadow:isSel?"0 0 0 2px rgba(244,126,31,.18)":"none",cursor:"pointer",textAlign:"center",lineHeight:1.2,fontFamily:"'Noto Sans Thai',sans-serif"}}>
                     <span style={{display:"block",fontSize:15,fontWeight:700,color:isSel?"var(--or)":"var(--br)"}}>{minutesToLabel(ts.startMin)}</span>
-                    <span style={{display:"block",fontSize:11.5,fontWeight:700,marginTop:2,color:ts.peak?"var(--bl)":"var(--or)"}}>฿{ts.price.toLocaleString()}</span>
+                    {slotPromo(ts) != null
+                      ? <span data-testid={`slot-promo-${ts.startMin}`} style={{display:"block",fontSize:11.5,fontWeight:800,marginTop:2,color:"#1f6b41"}}><s style={{fontSize:9.5,fontWeight:400,color:"var(--mu)",marginRight:3}}>{ts.price.toLocaleString()}</s>฿{slotPromo(ts)}</span>
+                      : <span style={{display:"block",fontSize:11.5,fontWeight:700,marginTop:2,color:ts.peak?"var(--bl)":"var(--or)"}}>฿{ts.price.toLocaleString()}</span>}
                   </button>
                 );
               })}
@@ -1547,7 +1582,9 @@ function BookingPage({ onProceed, lang="th" }) {
       <div data-testid="proceed-bar" style={{position:"sticky",bottom:66,zIndex:20,margin:"0 -16px",padding:"12px 16px 8px",background:"linear-gradient(to top, var(--cr) 80%, rgba(249,232,212,0))"}}>
         {slot && date && (
           <p data-testid="proceed-summary" style={{fontSize:12.5,fontWeight:700,color:"var(--br)",textAlign:"center",marginBottom:6}}>
-            📅 {fmtDate(date, lang)} • {slot.label} • {courts.map(c => c.courtName).join(" + ")} • <span style={{color:"var(--or)"}}>฿{slot.price.toLocaleString()}</span>
+            📅 {fmtDate(date, lang)} • {slot.label} • {courts.map(c => c.courtName).join(" + ")} • {slotPromo(slot) != null
+              ? <span data-testid="proceed-promo"><s style={{color:"var(--mu)",fontWeight:400}}>฿{slot.price.toLocaleString()}</s> <span style={{color:"#1f6b41"}}>฿{slotPromo(slot)}</span></span>
+              : <span style={{color:"var(--or)"}}>฿{slot.price.toLocaleString()}</span>}
           </p>
         )}
         <button className="btn-primary" disabled={!ready} onClick={() => onProceed({date, court: courts[0], courts: isGroup ? courts : null, slot})}>
@@ -2990,30 +3027,93 @@ function CoachPaymentView({ order, linePushed, lang="th", onDone }) {
 }
 
 
+// ─── ป๊อปอัปผูกเบอร์โทรหลังล็อกอิน LINE ─────────────────────────────────────────
+// ล็อกอิน LINE แล้วแต่ยังไม่มีเบอร์ผูก → ขึ้นทันที (ไม่ต้องรอไปกดจอง) ให้ใส่เบอร์ 2 ครั้งเพื่อยืนยันว่าไม่พิมพ์ผิด
+// ผูกแล้วใช้ค้นหาการจอง/แพ็คเกจที่ร้านจองให้ และเห็นสิทธิ์ลูกค้าใหม่ได้ทันที — ปิดเองไม่ได้ (มีทางออก: ออกจากระบบ LINE / โทรหาแอดมิน)
+const fmtPhone = (p) => /^[0-9]{10}$/.test(p || "") ? `${p.slice(0,3)}-${p.slice(3,6)}-${p.slice(6)}` : (p || "");
+function PhoneLinkModal({ lang="th", lineName="", onLink, onLogout }) {
+  const th = lang === "th";
+  const [p1, setP1] = useState("");
+  const [p2, setP2] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const fmtOk = /^0[0-9]{9}$/.test(p1);
+  const same = p1.length > 0 && p1 === p2;
+  const mismatch = p2.length === 10 && p1 !== p2;
+  const ready = fmtOk && same && !busy;
+  const submit = async () => {
+    if (!ready) return;
+    setErr(""); setBusy(true);
+    let r = null;
+    try { r = await onLink(p1); } catch { r = { ok: false, error: "network" }; }
+    setBusy(false);
+    if (!r?.ok) setErr(accountErrMsg(r?.error, lang) || (th ? "ผูกเบอร์ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง" : "Couldn't link your number. Please try again."));
+  };
+  const inp = (bad) => ({ width:"100%", padding:"13px 14px", borderRadius:10, fontSize:18, letterSpacing:1, fontWeight:700, border:`1.5px solid ${bad?"#c0392b":"var(--dv)"}`, background:"#fff", color:"var(--br)", outline:"none", textAlign:"center" });
+  return (
+    <div data-testid="phone-link-modal" role="dialog" aria-modal="true" style={{position:"fixed",inset:0,zIndex:1000,background:"rgba(40,22,10,.62)",overflowY:"auto",padding:"20px 16px",display:"flex"}}>
+      <div style={{margin:"auto",width:"100%",maxWidth:420,background:"var(--cr)",borderRadius:16,padding:"22px 18px 18px",boxShadow:"0 12px 40px rgba(0,0,0,.35)"}}>
+        <div style={{textAlign:"center",marginBottom:14}}>
+          <div style={{width:54,height:54,borderRadius:"50%",background:"#06C755",color:"#fff",fontWeight:800,fontSize:13,display:"inline-flex",alignItems:"center",justifyContent:"center",marginBottom:8}}>LINE</div>
+          <p className="bb" style={{fontSize:22,color:"var(--br)",lineHeight:1.2}}>{th ? "ยืนยันเบอร์โทรของคุณ" : "Confirm your phone number"}</p>
+          {lineName && <p style={{fontSize:12.5,color:"#06A04A",fontWeight:600,marginTop:4}}>✅ {th ? "เข้าสู่ระบบแล้ว" : "Signed in"}: {lineName}</p>}
+        </div>
+        <p style={{fontSize:13,color:"var(--br)",lineHeight:1.7,marginBottom:14,textAlign:"center"}}>
+          {th ? "ใส่เบอร์ที่ใช้จองสนาม เพื่อให้ค้นหาการจอง แพ็คเกจ และสิทธิ์ลูกค้าใหม่ของคุณได้ถูกต้อง" : "Enter the number you use for bookings so we can find your bookings, packages and new-customer offer."}
+        </p>
+        <label style={{fontSize:12.5,fontWeight:700,color:"var(--br)",display:"block",marginBottom:6}}>{th ? "เบอร์โทร" : "Phone number"}</label>
+        <input data-testid="plm-phone" value={p1} autoFocus inputMode="numeric" autoComplete="tel" placeholder="0812345678"
+          onChange={e => { setP1(e.target.value.replace(/\D/g,"").slice(0,10)); setErr(""); }} style={inp(p1.length === 10 && !fmtOk)} />
+        {p1.length === 10 && !fmtOk && <p style={{fontSize:12,color:"#c0392b",marginTop:5}}>{th ? "เบอร์ต้องขึ้นต้นด้วย 0 และมี 10 หลัก" : "The number must start with 0 and have 10 digits."}</p>}
+        <label style={{fontSize:12.5,fontWeight:700,color:"var(--br)",display:"block",margin:"14px 0 6px"}}>{th ? "พิมพ์เบอร์อีกครั้งเพื่อยืนยัน" : "Type it again to confirm"}</label>
+        <input data-testid="plm-phone2" value={p2} inputMode="numeric" autoComplete="off" placeholder="0812345678"
+          onPaste={e => e.preventDefault()} onChange={e => { setP2(e.target.value.replace(/\D/g,"").slice(0,10)); setErr(""); }} style={inp(mismatch)} />
+        {mismatch && <p data-testid="plm-mismatch" style={{fontSize:12,color:"#c0392b",marginTop:5}}>{th ? "เบอร์ 2 ช่องไม่ตรงกัน กรุณาตรวจสอบอีกครั้ง" : "The two numbers don't match."}</p>}
+        <p style={{fontSize:12,color:"#8a5a00",background:"rgba(255,213,74,.28)",borderRadius:10,padding:"9px 11px",lineHeight:1.65,marginTop:14}}>
+          🔒 {th ? `เบอร์นี้จะผูกกับบัญชี LINE นี้ถาวร แก้เองไม่ได้ ถ้าใส่ผิดต้องติดต่อแอดมิน ${ADMIN_CONTACT_PHONE}` : `This number will be locked to this LINE account. If it's wrong, contact the admin: ${ADMIN_CONTACT_PHONE}`}
+        </p>
+        {err && <p data-testid="plm-error" style={{fontSize:12.5,color:"#c0392b",marginTop:10,lineHeight:1.6,fontWeight:600}}>{err}</p>}
+        <button data-testid="plm-submit" disabled={!ready} onClick={submit}
+          style={{width:"100%",marginTop:14,padding:"14px",borderRadius:"var(--r)",border:"none",background:ready?"linear-gradient(90deg,var(--or),var(--or2))":"var(--cr2)",color:ready?"#fff":"var(--mu)",fontWeight:800,fontSize:15.5,cursor:ready?"pointer":"default",fontFamily:"'Noto Sans Thai',sans-serif"}}>
+          {busy ? (th ? "กำลังบันทึก..." : "Saving...") : (ready ? (th ? `✓ ยืนยันเบอร์ ${fmtPhone(p1)}` : `✓ Confirm ${fmtPhone(p1)}`) : (th ? "ยืนยันเบอร์" : "Confirm number"))}
+        </button>
+        <div style={{display:"flex",justifyContent:"space-between",gap:8,marginTop:12,fontSize:12}}>
+          <button onClick={onLogout} style={{background:"none",border:"none",color:"var(--mu)",textDecoration:"underline",cursor:"pointer",padding:0,fontFamily:"'Noto Sans Thai',sans-serif",fontSize:12}}>{th ? "ใช้บัญชี LINE อื่น / ออกจากระบบ" : "Use another LINE account / log out"}</button>
+          <a href={adminTel()} style={{color:"var(--mu)",textDecoration:"underline"}}>{th ? "โทรหาแอดมิน" : "Call admin"}</a>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ─── Cancel / Check Booking Page ─────────────────────────────────────────────
-function CancelPage({ lang="th", initialPhone="", lockedPhone="" }) {
+function CancelPage({ lang="th", initialPhone="", lockedPhone="", lineSession=null, onLineLogin, firstTime=null, goBook }) {
   const t = T[lang];
+  const th = lang === "th";
   const [phone, setPhone] = useState(lockedPhone || initialPhone);
   useEffect(() => { if (lockedPhone) setPhone(lockedPhone); }, [lockedPhone]); // ผูก LINE แล้ว → ดูได้เฉพาะการจองของเบอร์ตัวเอง
   const [bookings, setBookings] = useState([]);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
+  const [searchErr, setSearchErr] = useState(null); // รหัสสาเหตุที่ค้นหาไม่ได้ (ไม่ใช่ "ไม่พบการจอง")
 
   const handleSearch = async (phoneToSearch) => {
     const p = phoneToSearch || phone;
     if (!/^[0-9]{10}$/.test(p)) return;
-    setLoading(true); setSearched(false); setBookings([]);
-    const data = await db.myBookings(p);
-    setBookings(data || []);
+    setLoading(true); setSearched(false); setBookings([]); setSearchErr(null);
+    try {
+      const r = await db.myBookingsChecked(p);
+      if (r.error) setSearchErr(r.error); else setBookings(r.bookings);
+    } catch { setSearchErr("network"); }
     setLoading(false); setSearched(true);
   };
 
   useEffect(() => {
-    if (initialPhone && /^[0-9]{10}$/.test(initialPhone)) {
+    if (lineSession && initialPhone && /^[0-9]{10}$/.test(initialPhone)) {
       handleSearch(initialPhone);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialPhone]);
+  }, [initialPhone, !!lineSession]);
 
   const statusLabel = (s) => {
     if (s === "cancelled") return { text: t.statusCancelled, color: "#c0392b" };
@@ -3026,18 +3126,42 @@ function CancelPage({ lang="th", initialPhone="", lockedPhone="" }) {
     <div style={{padding:"20px 16px 100px"}} className="fu">
       <h2 className="bb" style={{fontSize:28,color:"var(--br)",marginBottom:20}}>{t.myBookings}</h2>
       <p style={{fontWeight:800,color:"var(--br)",fontSize:15,marginBottom:10}}>📅 {lang==="th" ? "ประวัติการจอง" : "Booking history"}</p>
-      <div style={{display:"flex",gap:8,marginBottom:20}}>
+      {!lineSession && (
+        <div data-testid="cancel-need-login" style={{background:"#fff",border:"1.5px solid #06C755",borderRadius:"var(--r)",padding:"18px 16px",marginBottom:20,textAlign:"center"}}>
+          <p style={{fontSize:13.5,color:"var(--br)",lineHeight:1.7,marginBottom:12}}>{th ? "เข้าสู่ระบบด้วย LINE เพื่อดูการจองของคุณ (รวมถึงรายการที่ร้านจองให้)" : "Sign in with LINE to see your bookings (including ones the studio made for you)."}</p>
+          <button onClick={() => onLineLogin && onLineLogin(null)} style={{padding:"12px 22px",borderRadius:10,border:"none",background:"#06C755",color:"#fff",fontWeight:800,fontSize:14.5,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif"}}>{th ? "เข้าสู่ระบบด้วย LINE" : "Sign in with LINE"}</button>
+        </div>
+      )}
+      {lineSession && !lockedPhone && (
+        <div data-testid="cancel-need-phone" style={{background:"rgba(255,213,74,.28)",borderRadius:"var(--r)",padding:"14px 16px",marginBottom:20,fontSize:13,color:"#8a5a00",lineHeight:1.7}}>
+          {th ? "ยังไม่ได้ยืนยันเบอร์โทร กรุณายืนยันเบอร์ก่อน แล้วระบบจะแสดงการจองของคุณให้อัตโนมัติ" : "Please confirm your phone number first — your bookings will then appear automatically."}
+        </div>
+      )}
+      {lineSession && lockedPhone && <div style={{display:"flex",gap:8,marginBottom:20}}>
         <input value={phone} readOnly={!!lockedPhone} onChange={e => { if (!lockedPhone) setPhone(e.target.value.replace(/\D/g,"").slice(0,10)); }}
           placeholder={t.searchPlaceholder} inputMode="numeric"
           style={{flex:1,padding:"13px 14px",borderRadius:10,fontSize:15,background:lockedPhone?"var(--cr2)":"#fff",border:"1.5px solid var(--dv)",color:lockedPhone?"var(--mu)":"var(--tx)",outline:"none"}} />
         <button onClick={() => handleSearch()} disabled={loading || phone.length < 10} style={{padding:"0 18px",borderRadius:10,border:"none",background:"var(--br)",color:"var(--or)",fontWeight:700,fontSize:14,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif",whiteSpace:"nowrap"}}>
           {loading ? "..." : t.searchBtn}
         </button>
-      </div>
+      </div>}
 
-      {searched && bookings.length === 0 && (
+      {searched && searchErr && (
+        <div data-testid="cancel-search-error" style={{background:"#fff",borderRadius:"var(--r)",padding:"18px 16px",textAlign:"center",border:"1px solid #e8b4ae",marginBottom:12}}>
+          <p style={{color:"#c0392b",fontSize:13.5,lineHeight:1.7,fontWeight:600}}>{accountErrMsg(searchErr, lang) || (th ? "ค้นหาการจองไม่สำเร็จ กรุณาลองใหม่อีกครั้ง" : "Couldn't load your bookings. Please try again.")}</p>
+          <button onClick={() => handleSearch()} style={{marginTop:10,padding:"9px 18px",borderRadius:10,border:"1.5px solid var(--br)",background:"#fff",color:"var(--br)",fontWeight:700,fontSize:13,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif"}}>{th ? "ลองใหม่" : "Retry"}</button>
+        </div>
+      )}
+      {searched && !searchErr && bookings.length === 0 && (
         <div style={{background:"#fff",borderRadius:"var(--r)",padding:"24px",textAlign:"center",border:"1px solid var(--dv)"}}>
-          <p style={{color:"var(--mu)"}}>{t.notFound}</p>
+          <p data-testid="cancel-empty" style={{color:"var(--mu)"}}>{th ? "ยังไม่มีการจองสำหรับเบอร์นี้" : t.notFound}</p>
+          {firstTime?.eligible && (
+            <div data-testid="cancel-ft-hint" style={{marginTop:14,padding:"12px 14px",borderRadius:10,border:"1.5px solid #2d7a4f",background:"rgba(45,122,79,.08)",textAlign:"left"}}>
+              <p style={{fontSize:13.5,fontWeight:800,color:"#1f6b41"}}>🎉 {th ? "คุณเป็นลูกค้าใหม่ — จองครั้งแรกราคาพิเศษ" : "You're a new customer — first-booking price"}</p>
+              <p style={{fontSize:12.5,color:"var(--br)",lineHeight:1.7,marginTop:3}}>{th ? `60 นาที • 1 สนาม: จันทร์–ศุกร์ ฿${firstTime.weekday} • เสาร์–อาทิตย์ ฿${firstTime.weekend}` : `60 min • 1 court: Mon–Fri ฿${firstTime.weekday} • Sat–Sun ฿${firstTime.weekend}`}</p>
+              {goBook && <button onClick={goBook} style={{marginTop:10,padding:"10px 18px",borderRadius:10,border:"none",background:"linear-gradient(90deg,var(--or),var(--or2))",color:"#fff",fontWeight:800,fontSize:13.5,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif"}}>{th ? "จองสนามเลย →" : "Book now →"}</button>}
+            </div>
+          )}
         </div>
       )}
 
@@ -3289,6 +3413,17 @@ export default function AppV2() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // สิทธิ์ "ลูกค้าใหม่จองครั้งแรก" ของบัญชีนี้ — ดึงตั้งแต่ล็อกอิน+ผูกเบอร์แล้ว (ไม่ต้องรอกดจอง) ไว้โชว์ราคาโปรในหน้าจอง/การจองของฉัน
+  const [firstTime, setFirstTime] = useState(null); // { eligible, invited, weekday, weekend } หรือ null (ยังไม่รู้/ยังไม่ผูกเบอร์)
+  useEffect(() => {
+    const ph = lineSession?.phone;
+    if (!ph || !lineSession?.token) { setFirstTime(null); return; }
+    if (tab !== "book" && tab !== "cancel") return;
+    let off = false;
+    db.firstTimeInfo(ph, toIso(new Date())).then(r => { if (!off) setFirstTime(r); }).catch(() => {});
+    return () => { off = true; };
+  }, [lineSession?.phone, lineSession?.token, tab, page]);
+
   const handleLineLogin = (pendingCheckout = null) => startLineLogin(tab, pendingCheckout);
   const handleLineLogout = () => {
     if (!window.confirm(lang === "th" ? "ออกจากระบบ LINE ใช่หรือไม่?" : "Log out of LINE?")) return;
@@ -3535,7 +3670,7 @@ export default function AppV2() {
             ? <LineLoginGate lang={lang} compact onLogin={() => handleLineLogin(null)} />
             : <LineFriendGate lang={lang} compact name={toFormName(lineSession?.displayName)} onRecheck={recheckFriend} />)}
           {tab==="home" && <HomePage goBook={() => goTab("book")} goPackage={() => goTab("package")} goCoach={() => goTab("coach")} lang={lang} />}
-          {!blockedByLine && tab==="book" && page==="booking" && <BookingPage onProceed={b => { setBooking(b); setPage("checkout"); }} lang={lang} />}
+          {!blockedByLine && tab==="book" && page==="booking" && <BookingPage onProceed={b => { setBooking(b); setPage("checkout"); }} lang={lang} firstTime={firstTime} />}
           {!blockedByLine && tab==="book" && page==="checkout" && booking && (
             <CheckoutPage booking={booking} onCancel={() => setPage("booking")} onConfirm={c => { setCustomer(c); setPage("payment"); }} onConfirmWithPackage={handleConfirmWithPackage} onConfirmFree={handleConfirmFree} lineSession={lineSession} onLineLogin={handleLineLogin} onLinkPhone={handleLinkPhone} lang={lang} />
           )}
@@ -3544,10 +3679,14 @@ export default function AppV2() {
           )}
           {!blockedByLine && tab==="package" && <PackagePage lang={lang} lineSession={lineSession} onLineLogin={handleLineLogin} onLinkPhone={handleLinkPhone} />}
           {!blockedByLine && tab==="coach" && <CoachPage lang={lang} lineSession={lineSession} onLinkPhone={handleLinkPhone} />}
-          {tab==="cancel" && <CancelPage lang={lang} initialPhone={prefillPhone || lineSession?.phone || ""} lockedPhone={lineSession?.phone || ""} />}
+          {tab==="cancel" && <CancelPage lang={lang} initialPhone={prefillPhone || lineSession?.phone || ""} lockedPhone={lineSession?.phone || ""} lineSession={lineSession} onLineLogin={handleLineLogin} firstTime={firstTime} goBook={() => goTab("book")} />}
         </main>
         <TabBar tab={tab} setTab={goTab} lang={lang} />
       </div>
+      {lineSession && !lineSession.phone && !needFriend && (
+        <PhoneLinkModal lang={lang} lineName={toFormName(lineSession.displayName)}
+          onLink={(phone) => handleLinkPhone(toFormName(lineSession.displayName) || "ลูกค้า LINE", phone)} onLogout={handleLineLogout} />
+      )}
     </>
   );
 }
