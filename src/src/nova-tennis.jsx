@@ -4205,6 +4205,17 @@ function AdminDashboard({ token, onLogout }) {
     setPkgQueue(rows || []);
     setPkgQueueLoading(false);
   };
+  const [pkgAdjBusy, setPkgAdjBusy] = useState(null);
+  const [pkgAdjMsg, setPkgAdjMsg] = useState("");
+  const adjustPkg = async (pk, delta) => {
+    setPkgAdjBusy(pk.id); setPkgAdjMsg("");
+    let r = null;
+    try { r = await callAdminAction("adjustPackageCredits", token, { id: pk.id, delta }); } catch { r = null; }
+    setPkgAdjBusy(null);
+    if (r?.ok) { setAllPkgs(list => list.map(x => (x.id === pk.id ? { ...x, remaining_credits: r.remaining_credits } : x))); return; }
+    const msg = r?.error === "reserved" ? `ลดไม่ได้: มีการจองที่รอยืนยันถือสิทธิ์ไว้ ${r.reserved} ครั้ง` : r?.error === "at_max" ? "เพิ่มไม่ได้: เหลือเท่ากับจำนวนที่ซื้อแล้ว" : r?.error === "at_min" ? "ลดไม่ได้: เหลือ 0 ครั้งแล้ว" : r?.error === "not_active" ? "แพ็คเกจนี้ไม่ได้อยู่ในสถานะใช้งาน" : "ปรับไม่สำเร็จ (ข้อมูลเปลี่ยนไปแล้ว) — โหลดใหม่แล้วลองอีกครั้ง";
+    setPkgAdjMsg(msg); loadAllPkgs();
+  };
   const loadAllPkgs = async () => {
     setAllPkgsLoading(true);
     const { packages: rows } = await callAdminAction("allPackages", token, {});
@@ -5111,6 +5122,7 @@ const refTag = (b) => { // ชวนเพื่อนมาตี: ป้าย
                 </label>
                 <span style={{fontSize:12,color:"var(--mu)"}}>แสดง {visiblePkgs.length} จาก {allPkgs.length}</span>
               </div>
+              {pkgAdjMsg && <p data-testid="pkg-adj-msg" style={{fontSize:13,color:"#c0392b",fontWeight:600,margin:"0 0 10px"}}>⚠️ {pkgAdjMsg}</p>}
               <div style={{background:"#fff",borderRadius:12,border:"1px solid var(--dv)",overflow:"auto",boxShadow:"var(--sh)"}}>
                 {allPkgsLoading ? <p style={{padding:24,textAlign:"center",color:"var(--mu)"}}>⏳ กำลังโหลด...</p> :
                 allPkgs.length === 0 ? <p style={{padding:24,textAlign:"center",color:"var(--mu)"}}>ยังไม่มีแพ็คเกจ</p> : visiblePkgs.length === 0 ? <p style={{padding:24,textAlign:"center",color:"var(--mu)"}}>ไม่พบแพ็คเกจที่ตรงกับเงื่อนไข (ลองปิด "เฉพาะที่ยังใช้ได้")</p> : (
@@ -5126,7 +5138,12 @@ const refTag = (b) => { // ชวนเพื่อนมาตี: ป้าย
                             <td>{pk.customer_id}</td>
                             <td>{pk.tier==="peak"?"Peak":"Off Peak"} × {pk.total_credits}{pk.promo_code && pk.promo_code !== "friend" && <span style={{marginLeft:6,fontSize:10,fontWeight:700,color:"#fff",background:"#E8690F",padding:"1px 6px",borderRadius:8,whiteSpace:"nowrap"}}>🔥 11.11</span>}{pk.promo_code === "friend" && <span style={{marginLeft:6,fontSize:10,fontWeight:700,color:"#2d5f8a",background:"rgba(94,151,174,.25)",padding:"1px 6px",borderRadius:8,whiteSpace:"nowrap"}}>🎁 ชวนเพื่อน</span>}{pk.sold_by === "admin" && <span title={pk.admin_note || ""} style={{marginLeft:6,fontSize:10,fontWeight:700,color:"#7a4a00",background:"rgba(255,213,74,.5)",padding:"1px 6px",borderRadius:8,whiteSpace:"nowrap"}}>📞 แอดมินขาย{pk.list_price != null && pk.price < pk.list_price ? " (ลดราคา)" : ""}</span>}</td>
                             <td>{used!=null ? `${used} ครั้ง` : "-"}</td>
-                            <td>{pk.status==="active" ? `${pk.remaining_credits} / ${pk.total_credits}` : "-"}</td>
+                            <td>{pk.status==="active" ? (
+                              <span style={{display:"inline-flex",alignItems:"center",gap:6,whiteSpace:"nowrap"}}>
+                                <button data-testid={`pkg-minus-${pk.id}`} disabled={pkgAdjBusy===pk.id || pk.remaining_credits <= 0} onClick={() => adjustPkg(pk, -1)} title="หักจำนวนครั้ง 1 ครั้ง" style={{width:30,height:30,borderRadius:8,border:"1.5px solid var(--dv)",background:"#fff",fontWeight:800,fontSize:15,cursor:"pointer"}}>−</button>
+                                <b data-testid={`pkg-left-${pk.id}`} style={{minWidth:42,textAlign:"center"}}>{pk.remaining_credits} / {pk.total_credits}</b>
+                                <button data-testid={`pkg-plus-${pk.id}`} disabled={pkgAdjBusy===pk.id || pk.remaining_credits >= pk.total_credits} onClick={() => adjustPkg(pk, 1)} title="คืนจำนวนครั้ง 1 ครั้ง" style={{width:30,height:30,borderRadius:8,border:"none",background:"var(--br)",color:"var(--or)",fontWeight:800,fontSize:15,cursor:"pointer"}}>+</button>
+                              </span>) : "-"}</td>
                             <td>{pk.activated_at ? parseUtc(pk.activated_at).toLocaleDateString("th-TH",{day:"2-digit",month:"short",year:"numeric",timeZone:"Asia/Bangkok"}) : "-"}</td>
                             <td>{noExpiryPkg(pk) ? <span style={{color:"var(--mu)",fontSize:12}}>ไม่มีวันหมดอายุ</span> : pk.expiry_date ? new Date(pk.expiry_date).toLocaleDateString("th-TH",{day:"2-digit",month:"short",year:"numeric"}) : (pk.status === "active" ? <span style={{color:"var(--mu)",fontSize:12}}>ยังไม่เริ่มนับ</span> : "-")}</td>
                             <td>
