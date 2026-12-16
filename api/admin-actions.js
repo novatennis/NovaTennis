@@ -1021,6 +1021,27 @@ export default async function handler(req, res) {
         res.status(200).json({ ok: true });
         return;
       }
+      case "adjustPackageCredits": {
+        // เพิ่ม/ลดจำนวนครั้งที่เหลือของแพ็คเกจชั่วโมงสนาม (+1 / −1) ด้วยมือ — เฉพาะแพ็คเกจที่ใช้งานอยู่ ไม่เกินจำนวนที่ซื้อ และไม่ต่ำกว่าที่ถูกจองค้างรอยืนยันอยู่
+        const { id, delta } = p;
+        if (!id || ![1, -1].includes(delta)) { res.status(400).json({ error: "invalid" }); return; }
+        const { body } = await sb(`packages?id=eq.${encodeURIComponent(id)}&status=eq.active&select=id,customer_id,customer_name,tier,total_credits,remaining_credits`);
+        const row = Array.isArray(body) ? body[0] : null;
+        if (!row) { res.status(409).json({ error: "not_active" }); return; }
+        const cur = Number(row.remaining_credits) || 0;
+        const next = cur + delta;
+        if (next > row.total_credits) { res.status(409).json({ error: "at_max", remaining_credits: cur }); return; }
+        if (next < 0) { res.status(409).json({ error: "at_min", remaining_credits: cur }); return; }
+        if (delta < 0) {
+          const reserved = await getReservedCredits(row.id);
+          if (next < reserved) { res.status(409).json({ error: "reserved", reserved, remaining_credits: cur }); return; } // มีการจองรอยืนยันที่ถือสิทธิ์ไว้ — ลดต่ำกว่านี้แล้วตอนยืนยันจะตัดไม่ได้
+        }
+        const upd = await sb(`packages?id=eq.${row.id}&status=eq.active&remaining_credits=eq.${cur}`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ remaining_credits: next }) }); // เงื่อนไขกันกดซ้อน/แข่งกับการจองที่เพิ่งตัดสิทธิ์
+        if (!upd.ok || !Array.isArray(upd.body) || upd.body.length === 0) { res.status(409).json({ error: "conflict" }); return; }
+        await notifyTelegram(`🎟 <b>แอดมินปรับจำนวนครั้งแพ็คเกจ</b>\n\n👤 ${esc(row.customer_name || "-")} (${esc(row.customer_id)})\n📦 ${row.tier === "peak" ? "Peak" : "Off Peak"} × ${row.total_credits}  (แพ็ค #${row.id})\n🔢 เหลือ ${cur} → <b>${next}</b> ครั้ง (${delta > 0 ? "เพิ่ม" : "หัก"} 1)`);
+        res.status(200).json({ ok: true, remaining_credits: next });
+        return;
+      }
       case "adjustCoachSessions": {
         // ตัด/คืนจำนวนครั้งที่เรียนไปแล้ว (+1 / −1) ใช้กับคำสั่งซื้อที่ยืนยันแล้วเท่านั้น และไม่เกินจำนวนครั้งในแพ็ค
         const { id, delta } = p;
