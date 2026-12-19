@@ -1064,33 +1064,27 @@ function HomePage({ goBook, goPackage, goCoach, lang="th" }) {
   const offPeak = getSlotPrice(10, priceSampleDate);
   const peak = getSlotPrice(18, priceSampleDate);
 
-  // เงื่อนไขการจองอย่างเป็นทางการของร้าน (แสดงเป็นข้อ 1–7)
+  // เงื่อนไขการจองอย่างเป็นทางการของร้าน (แสดงเป็นข้อ 1–6 + ท้ายกล่อง 2 บรรทัด อยู่ในกล่องเดียวกัน)
   const termsTitle = lang==="th" ? "เงื่อนไขการจองคอร์ท NOVA Tennis" : "NOVA Tennis Court Booking Conditions";
   const termsItems = lang==="th" ? [
     "ทางห้องซ้อมขออนุญาติสงวนสิทธิ์การเลื่อนจองทุกกรณี",
     "กรณีไม่สะดวกมาใช้บริการ ทางสนามขอสงวนสิทธิ์ ไม่คืนค่าบริการทุกกรณี",
-    "กรุณามาถึงสนามก่อนเวลาใช้งานอย่างน้อย 10 นาที",
-    "ห้องซ้อมเป็นระบบไร้พนักงาน เมื่อถึงเวลาที่จองไว้สามารถเข้าใช้บริการได้เลย หากถึงก่อนเวลาสามารถนั่งรอที่โซฟาได้เลยค่ะ",
-    "สามารถดูวิธีการใช้เครื่องได้ที่ Manual ใน Line OA หรือภายในห้องซ้อม",
-    "กรุณาตรวจสอบทรัพย์สินของท่านก่อนออกจากห้องซ้อม",
+    "ห้องซ้อมเป็นระบบไร้พนักงาน เมื่อถึงเวลาที่จองไว้สามารถเข้าใช้บริการได้เลย หากถึงก่อนเวลาสามารถนั่งรอที่เก้าอี้หน้าห้องได้เลยค่ะ",
+    "สามารถดูวิธีการใช้เครื่องได้ภายในห้องซ้อม",
+    "กรุณาตรวจสอบทรัพย์สินของท่านก่อนออกจากห้องซ้อมทุกครั้ง",
     "หากเกิดความเสียหายจากการใช้งานที่ไม่เหมาะสม ผู้ใช้บริการจะต้องรับผิดชอบค่าเสียหายตามมูลค่าความเสียหายที่เกิดขึ้นจริง",
   ] : [
     "The studio reserves the right not to reschedule bookings under any circumstances.",
     "If you are unable to attend, the studio reserves the right not to refund the service fee under any circumstances.",
-    "Please arrive at least 10 minutes before your booking time.",
-    "This is a staff-free (self-service) practice room. You may enter as soon as your booked time begins. If you arrive early, you are welcome to wait on the sofa.",
-    "Instructions for using the machine are available in the Manual on our LINE OA or inside the practice room.",
-    "Please check your belongings before leaving the practice room.",
+    "This is a staff-free (self-service) practice room. You may enter as soon as your booked time begins. If you arrive early, you are welcome to wait on the chairs in front of the room.",
+    "Instructions for using the machine are available inside the practice room.",
+    "Please check your belongings every time before leaving the practice room.",
     "If damage occurs from improper use, the user is responsible for the actual cost of the damage.",
   ];
   const termsFooter = lang==="th" ? "กรุณาปฏิบัติตามกฎและระเบียบของห้องซ้อมอย่างเคร่งครัด" : "Please strictly follow the rules and regulations of the practice room.";
   const termsAccept = lang==="th"
-    ? "การกดยืนยันการจอง ถือว่าท่านรับทราบและยอมรับเงื่อนไขการใช้บริการทั้งหมดเรียบร้อยแล้ว"
-    : "By confirming your booking, you acknowledge and accept all of the terms of service.";
-  // ข้อมูลการจองออนไลน์ (ของเดิม เก็บไว้เป็นหมายเหตุเล็กๆ)
-  const bookingConditionItems = lang==="th"
-    ? ["จองล่วงหน้าได้สูงสุด 1 เดือน", "ชำระเงินภายใน 5 นาทีหลังยืนยัน", "เลือกระยะเวลาเล่นได้ 30 / 60 / 90 / 120 นาที"]
-    : ["Book up to 1 month in advance", "Pay within 5 minutes after confirming", "Choose 30 / 60 / 90 / 120 minute sessions"];
+    ? "✅ การกดยืนยันการจอง ถือว่าท่านรับทราบและยอมรับเงื่อนไขการใช้บริการทั้งหมดเรียบร้อยแล้ว"
+    : "✅ By confirming your booking, you acknowledge and accept all of the terms of service.";
 
   const ruleItems = lang==="th" ? [
     { icon:"⏰", text:"โปรดตรงต่อเวลา และเก็บลูกเทนนิสให้เรียบร้อยก่อนหมดเวลาการจองของท่านและออกจากห้องตรงเวลา เพื่อให้ลูกค้าในชั่วโมงถัดไปเข้ามาใช้บริการได้ทันที" },
@@ -1270,25 +1264,18 @@ function HomePage({ goBook, goPackage, goCoach, lang="th" }) {
         <div className="card" data-testid="home-conditions" style={{border:"2px solid #F47E1F",boxShadow:"0 8px 26px rgba(244,126,31,.2)"}}>
           <div style={{padding:"13px 18px",background:"linear-gradient(110deg,#663924 0%,#8a4a2a 55%,#F47E1F 150%)",display:"flex",alignItems:"center",gap:10}}>
             <span style={{fontSize:22,width:38,height:38,borderRadius:"50%",background:"rgba(255,255,255,.2)",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>📋</span>
-            <span style={{fontWeight:800,color:"#fff",fontSize:17,lineHeight:1.2}}>{t.bookingCondition}</span>
+            <span style={{fontWeight:800,color:"#fff",fontSize:17,lineHeight:1.2}}>{termsTitle}</span>
           </div>
           <div style={{padding:"14px 14px 16px",display:"flex",flexDirection:"column",gap:9,background:"linear-gradient(180deg,#FFF8EF 0%,#fff 100%)"}}>
-            <p style={{fontSize:14.5,fontWeight:800,color:"var(--br)",padding:"0 4px"}}>{termsTitle}</p>
             {termsItems.map((txt,i) => (
               <div key={i} style={{display:"flex",gap:11,alignItems:"flex-start",background:"#fff",border:"1px solid rgba(244,126,31,.28)",borderLeft:"5px solid #F47E1F",borderRadius:10,padding:"10px 12px",boxShadow:"0 2px 8px rgba(102,57,36,.06)"}}>
                 <div style={{width:26,height:26,borderRadius:"50%",flexShrink:0,background:"linear-gradient(135deg,#F47E1F,#FF9A2E)",color:"#fff",display:"flex",alignItems:"center",justifyContent:"center",fontSize:13,fontWeight:800,boxShadow:"0 2px 6px rgba(244,126,31,.4)"}}>{i+1}</div>
                 <p style={{fontSize:13.5,color:"var(--tx)",lineHeight:1.6,fontWeight:500}}>{txt}</p>
               </div>
             ))}
-            <p style={{fontSize:13.5,color:"#C25A00",fontWeight:800,lineHeight:1.6,padding:"2px 4px 0"}}>{termsFooter}</p>
-            <div data-testid="home-terms-accept" style={{background:"linear-gradient(135deg,#FFF1D6,#FFE2B8)",border:"2px solid #F47E1F",borderRadius:12,padding:"11px 13px",display:"flex",gap:10,alignItems:"flex-start"}}>
-              <span style={{fontSize:20,lineHeight:1.3}}>✅</span>
+            <div data-testid="home-terms-accept" style={{marginTop:4,paddingTop:12,borderTop:"1.5px dashed rgba(244,126,31,.5)",display:"flex",flexDirection:"column",gap:6}}>
+              <p style={{fontSize:13.5,color:"#C25A00",fontWeight:800,lineHeight:1.6}}>{termsFooter}</p>
               <p style={{fontSize:13.5,fontWeight:800,color:"var(--br)",lineHeight:1.6}}>{termsAccept}</p>
-            </div>
-            <div style={{display:"flex",flexWrap:"wrap",gap:6,paddingTop:4}}>
-              {bookingConditionItems.map((txt,i) => (
-                <span key={i} style={{fontSize:12,color:"var(--br)",fontWeight:600,background:"var(--or-bg)",border:"1px solid rgba(244,126,31,.3)",borderRadius:16,padding:"4px 11px",lineHeight:1.4}}>{txt}</span>
-              ))}
             </div>
           </div>
         </div>
