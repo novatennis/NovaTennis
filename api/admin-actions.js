@@ -539,11 +539,18 @@ export default async function handler(req, res) {
         }
         if (before?.package_id) {
           const wasConfirmed = before.status === "confirmed";
+          // จอง 2 สนามพร้อมกันด้วยแพ็คเกจ: ทั้ง 2 แถวใช้แพ็คเกจเดียวกัน → ตัด/คืนสิทธิ์ "รวมทุกแถวของกลุ่ม" ครั้งเดียว (ไม่ใช่เฉพาะแถวที่แอดมินกด)
+          let pkgRowsToCount = [before];
+          if (before.group_id) {
+            const { body: g } = await sb(`bookings?group_id=eq.${encodeURIComponent(before.group_id)}&package_id=eq.${before.package_id}&select=id,duration_minutes`);
+            if (Array.isArray(g) && g.length) pkgRowsToCount = g;
+          }
+          const groupUnits = pkgRowsToCount.reduce((t, r) => t + Math.max(1, Math.round((r.duration_minutes || 60) / 60)), 0);
           // ยืนยันครั้งแรก (ยังไม่เคยเป็น confirmed มาก่อน) → หักสิทธิ์จริงตอนนี้
           if (status === "confirmed" && !wasConfirmed) {
             const { body: pkgRows } = await sb(`packages?id=eq.${before.package_id}&select=*`);
             const pkg = (pkgRows || [])[0];
-            const units = Math.max(1, Math.round((before.duration_minutes || 60) / 60)); // 60 นาที = 1 ครั้ง, 120 นาที = 2 ครั้ง
+            const units = groupUnits; // 60 นาที = 1 ครั้ง, 120 นาที = 2 ครั้ง (ต่อสนาม)
             if (pkg && pkg.remaining_credits > 0) {
               await sb(`packages?id=eq.${before.package_id}&remaining_credits=eq.${pkg.remaining_credits}`, {
                 method: "PATCH",
@@ -556,7 +563,7 @@ export default async function handler(req, res) {
           if (status === "cancelled" && wasConfirmed && refundCredit) {
             const { body: pkgRows } = await sb(`packages?id=eq.${before.package_id}&select=*`);
             const pkg = (pkgRows || [])[0];
-            const units = Math.max(1, Math.round((before.duration_minutes || 60) / 60));
+            const units = groupUnits;
             if (pkg && pkg.remaining_credits < pkg.total_credits) {
               await sb(`packages?id=eq.${before.package_id}`, {
                 method: "PATCH",
@@ -611,7 +618,7 @@ export default async function handler(req, res) {
             if (!Array.from({ length: units }, (_, i) => newHour + i).every((h) => pkg.tier === "peak" || !(weekend || h >= 16))) { res.status(400).json({ error: "package_wrong_tier" }); return; }
             if (newDate !== bk.booking_date) {
               if (pkg.first_use_date && String(pkg.first_use_date).slice(0, 10) === bk.booking_date) {
-                const { body: others } = await sb(`bookings?package_id=eq.${pkg.id}&status=neq.cancelled&booking_date=eq.${bk.booking_date}&id=neq.${bk.id}&select=id&limit=1`);
+                const { body: others } = await sb(`bookings?package_id=eq.${pkg.id}&status=neq.cancelled&booking_date=eq.${bk.booking_date}&id=not.in.(${rows.map((r) => r.id).join(",")})&select=id&limit=1`);
                 if (Array.isArray(others) && others.length === 0) { res.status(400).json({ error: "package_start_move" }); return; } // เป็นการจองแรกที่กำหนดวันเริ่มนับอายุ → ยกเลิกแล้วจองใหม่
               }
               const win = checkPackageWindow(pkg, newDate);
@@ -800,11 +807,11 @@ export default async function handler(req, res) {
         if (coachOrderId && packageId) { res.status(400).json({ error: "coach_with_package" }); return; } // เลือกได้อย่างเดียว: สิทธิ์แพ็คเกจสนาม หรือ สิทธิ์คอร์สโค้ช
 
         // ── ตัดสิทธิ์แพ็คเกจ (ถ้าเลือก): ราคา 0 / ยืนยันทันที / หักสิทธิ์ทันที (แอดมินเป็นคนยืนยันเอง) ──
-        let pkg = null, units = 0;
+        let pkg = null, units = 0, perCourtUnits = 0;
         if (packageId) {
-          if (ids.length !== 1) { res.status(400).json({ error: "package_one_court" }); return; }
           if (![60, 120].includes(durationMinutes)) { res.status(400).json({ error: "package_duration" }); return; }
-          units = durationMinutes / 60; // 60 นาที = 1 ครั้ง, 120 นาที = 2 ครั้ง
+          perCourtUnits = durationMinutes / 60; // 60 นาที = 1 ครั้ง, 120 นาที = 2 ครั้ง (ต่อสนาม)
+          units = perCourtUnits * ids.length;  // จอง 2 สนามพร้อมกัน = ตัดสิทธิ์ 2 เท่า (เช่น 60 นาที 2 สนาม = 2 ครั้ง)
           const { body: pkgRows } = await sb(`packages?id=eq.${encodeURIComponent(packageId)}&customer_id=eq.${customerId}&select=*`);
           pkg = (pkgRows || [])[0];
           if (!pkg || pkg.status !== "active") { res.status(400).json({ error: "package_not_active" }); return; }
@@ -815,7 +822,7 @@ export default async function handler(req, res) {
           // ทุกชั่วโมงที่จองต้องอยู่ในช่วงที่แพ็คครอบคลุม: แพ็ค Peak ได้ทุกชั่วโมง / แพ็ค Off Peak เฉพาะ จ.–ศ. ก่อน 16:00
           const dow = new Date(bookingDate + "T00:00:00").getDay();
           const weekend = dow === 0 || dow === 6;
-          const covered = Array.from({ length: units }, (_, i) => hour + i).every((h) => pkg.tier === "peak" || !(weekend || h >= 16));
+          const covered = Array.from({ length: perCourtUnits }, (_, i) => hour + i).every((h) => pkg.tier === "peak" || !(weekend || h >= 16));
           if (!covered) { res.status(400).json({ error: "package_wrong_tier" }); return; }
           price = 0; status = "confirmed";
         }
