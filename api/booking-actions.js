@@ -962,8 +962,8 @@ export default async function handler(req, res) {
 
       case "createBookingMulti": {
         // จอง 2 สนามช่วงเวลาเดียวกันในครั้งเดียว — สร้าง 2 แถวพร้อมกัน (all-or-nothing) ใช้ group_id เดียวกัน โอนทีเดียว
-        // ข้อจำกัดโดยตั้งใจ: ราคาปกติเท่านั้น (ไม่ร่วมกับแพ็คเกจ/โค้ดส่วนลด/โปรจองครั้งแรก) เพื่อให้ยอดรวมชัดเจน ไม่สับสน
-        const { courtIds, bookingDate, hour, startMinute, durationMinutes } = p;
+        // ราคาปกติเท่านั้น (ไม่ร่วมกับโค้ดส่วนลด/โปรจองครั้งแรก/ชวนเพื่อน) — แต่ใช้สิทธิ์แพ็คเกจได้ (packageId): ตัด 2 เท่า (60 นาที 2 สนาม = 2 ครั้ง) เพื่อให้ยอดรวมชัดเจน ไม่สับสน
+        const { courtIds, bookingDate, hour, startMinute, durationMinutes, packageId } = p;
         const who = await getLinkedCustomer(p.session);
         if (who.error) { res.status(403).json({ error: who.error }); return; }
         const customerId = who.phone;
@@ -985,8 +985,53 @@ export default async function handler(req, res) {
         }
 
         const dateObj = new Date(bookingDate + "T00:00:00");
-        const unitPrice = getDurationPrice(hour, dateObj, durationMinutes);
         const groupId = crypto.randomUUID();
+
+        // ─── จอง 2 สนามด้วยสิทธิ์แพ็คเกจ ───────────────────────────────────────────
+        // เหมือนการจอง 1 สนามด้วยแพ็คเกจ: ไม่ตัดสิทธิ์ทันที สร้าง 2 แถว (กลุ่มเดียวกัน) เป็น "รอการยืนยัน" ให้แอดมินกดยืนยัน แล้วค่อยตัดสิทธิ์รวมทั้งกลุ่มครั้งเดียว
+        if (packageId != null && packageId !== "") {
+          if (!/^[0-9]{1,18}$/.test(String(packageId))) { res.status(400).json({ error: "package_not_active" }); return; }
+          if (![60, 120].includes(durationMinutes)) { res.status(400).json({ error: "package_duration" }); return; }
+          const perCourt = durationMinutes / 60;
+          const units = perCourt * ids.length; // 2 สนาม: 60 นาที = 2 ครั้ง, 120 นาที = 4 ครั้ง
+          const { body: pkgRows } = await sb(`packages?id=eq.${packageId}&customer_id=eq.${customerId}&select=*`);
+          const pkg = (pkgRows || [])[0];
+          if (!pkg || pkg.status !== "active") { res.status(400).json({ error: "package_not_active" }); return; }
+          const win = checkPackageWindow(pkg, bookingDate);
+          if (win.error) { res.status(400).json(win); return; }
+          const reserved = await getReservedCredits(packageId);
+          if (pkg.remaining_credits - reserved < units) { res.status(400).json({ error: "package_no_credits", available: Math.max(0, pkg.remaining_credits - reserved), needed: units }); return; }
+          const weekendDay = dateObj.getDay() === 0 || dateObj.getDay() === 6;
+          const allHoursOk = Array.from({ length: perCourt }, (_, i) => hour + i).every((h) => pkg.tier === "peak" || !(weekendDay || h >= 16));
+          if (!allHoursOk) { res.status(400).json({ error: "package_wrong_tier" }); return; }
+
+          await sb(`customers`, { method: "POST", headers: { Prefer: "resolution=ignore-duplicates" }, body: JSON.stringify({ customer_id: customerId, customer_name: customerName }) });
+          const st = await startPackageIfNeeded(pkg, bookingDate); // เริ่มนับอายุแพ็คเกจถ้านี่คือการจองครั้งแรก (ถอยกลับให้ถ้าบันทึกไม่สำเร็จ)
+          if (st.error) { res.status(st.error === "package_columns_missing" ? 500 : 400).json(st); return; }
+          const pRows = ids.map(cid => ({
+            court_id: cid, customer_id: customerId, customer_name: customerName,
+            booking_date: bookingDate, hour, start_minute: startMinute || 0, duration_minutes: durationMinutes,
+            price: 0, discount_amount: 0, status: "reviewing", group_id: groupId, package_id: Number(packageId),
+          }));
+          const pm = await insertBookingsAtomic(pRows);
+          if (pm.error === "slot_taken") { if (st.started) await releasePackageStartIfUnused(pkg.id); res.status(409).json({ error: "slot_taken" }); return; }
+          if (!pm.rows) { if (st.started) await releasePackageStartIfUnused(pkg.id); console.error("createBookingMulti(package) insert failed"); res.status(500).json({ error: "insert_failed" }); return; }
+          const timeStr = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().substr(11, 5);
+          await notifyTelegram(
+            `🎟 <b>มีการจอง 2 สนามด้วยสิทธิ์แพ็คเกจ</b>\n` +
+            `รอการยืนยันจากแอดมิน (จะหักสิทธิ์ก็ต่อเมื่อกดยืนยันแล้วเท่านั้น)\n\n` +
+            `👤 ${esc(customerName)}\n📞 ${customerId}\n` +
+            `🎾 ${ids.map(c => `Court ${c}`).join(" + ")}\n📅 ${bookingDate}\n` +
+            `🕐 ${minutesToLabel(startMin)}–${minutesToLabel(endMin)}\n` +
+            `🎫 จองครั้งนี้ใช้ ${units} ครั้ง (${ids.length} สนาม × ${perCourt}) • สิทธิ์เหลือก่อนจอง: ${pkg.remaining_credits} / ${pkg.total_credits} ครั้ง\n` +
+            (st.started ? `🗓 เป็นการจองครั้งแรกของแพ็คเกจนี้ → เริ่มนับอายุวันที่ ${bookingDate}\n` : "") +
+            `🕓 กดจองเมื่อเวลา ${timeStr} น. (ไทย)`
+          );
+          res.status(200).json({ bookings: pm.rows, groupId });
+          return;
+        }
+
+        const unitPrice = getDurationPrice(hour, dateObj, durationMinutes);
 
         await sb(`customers`, {
           method: "POST",
