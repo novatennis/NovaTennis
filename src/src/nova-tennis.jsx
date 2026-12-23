@@ -165,6 +165,13 @@ const db = {
     if (error || !bookings?.length) return { error: error || "insert_failed" };
     return { booking: bookings[0], bookings }; // booking = แถวแรก (ใช้ id นี้ส่งสลิป เซิร์ฟเวอร์จะครอบคลุมทั้งกลุ่มให้เอง)
   },
+  async createBookingMultiWithPackage({ courtIds, customerId, customerName, bookingDate, hour, startMinute, durationMinutes, packageId }) {
+    const { bookings, error, available, needed, expiry_date, start_date } = await callBookingAction("createBookingMulti", {
+      courtIds, customerId, customerName, bookingDate, hour, startMinute, durationMinutes, packageId,
+    });
+    if (error || !bookings?.length) return { error: error || "insert_failed", available, needed, expiry_date, start_date };
+    return { booking: bookings[0], bookings };
+  },
   async createBookingWithPackage({ courtId, customerId, customerName, bookingDate, hour, startMinute, durationMinutes, packageId }) {
     const { booking, error, available, needed, expiry_date, start_date } = await callBookingAction("createBooking", {
       courtId, customerId, customerName, bookingDate, hour, startMinute, durationMinutes, packageId,
@@ -1610,11 +1617,13 @@ function CheckoutPage({ booking, onCancel, onConfirm, onConfirmWithPackage, onCo
   const [pkgNote, setPkgNote] = useState(""); // มีแพ็คเกจ แต่ใช้ไม่ได้เพราะอะไร (ไว้บอกลูกค้า)
   const [useCredit, setUseCredit] = useState(false);
   const [checkingPkg, setCheckingPkg] = useState(false);
-  const pkgUnits = slot.durationMinutes === 120 ? 2 : slot.durationMinutes === 60 ? 1 : 0;
+  const pkgUnits = slot.durationMinutes === 120 ? 2 : slot.durationMinutes === 60 ? 1 : 0; // ต่อสนาม
+  const pkgCourts = isGroup ? courts.length : 1;
+  const pkgTotal = pkgUnits * pkgCourts; // จอง 2 สนามพร้อมกัน = ตัดสิทธิ์ 2 เท่า
   const playIso = toIso(date);
   useEffect(() => {
     setMatchedPkg(null); setPkgNote(""); setUseCredit(false);
-    if (!phoneOk || isGroup) return;
+    if (!phoneOk) return;
     let cancelled = false;
     setCheckingPkg(true);
     db.myPackages(phone).then(rows => {
@@ -1637,12 +1646,12 @@ function CheckoutPage({ booking, onCancel, onConfirm, onConfirmWithPackage, onCo
       const hourPeak = (i) => wkend || (slot.hour + i) >= 16;
       const tierCovers = (p) => Array.from({ length: pkgUnits }, (_, i) => i).every(i => p.tier === "peak" || !hourPeak(i));
       const slotTier = slot.peak ? "peak" : "offpeak";
-      const usable = live.filter(p => tierCovers(p) && p.remaining_credits - (p.reserved_credits || 0) >= pkgUnits);
+      const usable = live.filter(p => tierCovers(p) && p.remaining_credits - (p.reserved_credits || 0) >= pkgTotal);
       // ใช้แพ็คที่ตรงช่วงเวลาก่อน (เก็บแพ็ค Peak ไว้ใช้ช่วงที่จำเป็น) แล้วเรียงตามวันหมดอายุใกล้สุดก่อน
       usable.sort((x, y) => ((x.tier === slotTier ? 0 : 1) - (y.tier === slotTier ? 0 : 1)) || String(x.expiry_date || "9999-12-31").localeCompare(String(y.expiry_date || "9999-12-31")));
       if (usable[0]) setMatchedPkg({ ...usable[0], available: usable[0].remaining_credits - (usable[0].reserved_credits || 0) });
       else if (!live.some(tierCovers)) setPkgNote(lang==="th" ? "แพ็คเกจของคุณใช้กับช่วงเวลานี้ไม่ได้ (แพ็ค Off Peak ใช้ได้เฉพาะ จ.–ศ. ก่อน 16:00 ทุกชั่วโมงที่จอง)" : "Your package doesn't cover this time (Off Peak packages: Mon–Fri before 16:00, every hour booked).");
-      else setPkgNote(lang==="th" ? `สิทธิ์ในแพ็คเกจไม่พอสำหรับรายการนี้ (ต้องใช้ ${pkgUnits} ครั้ง ไม่นับสิทธิ์ที่จองไว้รอแอดมินยืนยัน)` : `Not enough package credits (need ${pkgUnits}; credits waiting for admin confirmation are reserved).`);
+      else setPkgNote(lang==="th" ? `สิทธิ์ในแพ็คเกจไม่พอสำหรับรายการนี้ (ต้องใช้ ${pkgTotal} ครั้ง ไม่นับสิทธิ์ที่จองไว้รอแอดมินยืนยัน)` : `Not enough package credits (need ${pkgTotal}; credits waiting for admin confirmation are reserved).`);
       setCheckingPkg(false);
     }).catch(() => { if (!cancelled) setCheckingPkg(false); });
     return () => { cancelled = true; };
@@ -1802,7 +1811,7 @@ function CheckoutPage({ booking, onCancel, onConfirm, onConfirmWithPackage, onCo
             <div style={{width:20,height:20,borderRadius:6,flexShrink:0,marginTop:1,border:`2px solid ${useCredit?"var(--or)":"var(--dv)"}`,background:useCredit?"var(--or)":"#fff",display:"flex",alignItems:"center",justifyContent:"center",color:"#fff",fontSize:13,fontWeight:800}}>{useCredit?"✓":""}</div>
             <div>
               <p style={{fontSize:13.5,fontWeight:700,color:"var(--br)"}}>🎟 {lang==="th"?"ใช้สิทธิ์จากแพ็คเกจ":"Use package credit"}</p>
-              <p style={{fontSize:12,color:"var(--mu)",marginTop:2}}>{lang==="th"?`รายการนี้ใช้ ${pkgUnits} ครั้ง (${slot.durationMinutes} นาที) • ใช้ได้ ${matchedPkg.available} ครั้ง — ไม่ต้องชำระเงินเพิ่ม`:`This booking uses ${pkgUnits} credit(s) (${slot.durationMinutes} min) • ${matchedPkg.available} available — no extra payment`}</p>
+              <p style={{fontSize:12,color:"var(--mu)",marginTop:2}}>{lang==="th"?`รายการนี้ใช้ ${pkgTotal} ครั้ง (${isGroup ? `${pkgCourts} สนาม × ` : ""}${slot.durationMinutes} นาที) • ใช้ได้ ${matchedPkg.available} ครั้ง — ไม่ต้องชำระเงินเพิ่ม`:`This booking uses ${pkgTotal} credit(s) (${isGroup ? `${pkgCourts} courts × ` : ""}${slot.durationMinutes} min) • ${matchedPkg.available} available — no extra payment`}</p>
               {!matchedPkg.expiry_date && matchedPkg.expiry_days > 0 && <p style={{fontSize:12,color:"#8a5a00",background:"rgba(255,213,74,.28)",borderRadius:8,padding:"6px 9px",marginTop:6,lineHeight:1.6}}>🗓 {lang==="th" ? `อายุแพ็คเกจจะเริ่มนับจากวันเล่นนี้ (${niceDate(playIso, lang)}) — ใช้เล่นได้ ${matchedPkg.expiry_days} วัน ถึง ${niceDate(addDaysIsoClient(playIso, matchedPkg.expiry_days - 1), lang)}` : `The package validity will start from this play date (${niceDate(playIso, lang)}) — playable for ${matchedPkg.expiry_days} days, until ${niceDate(addDaysIsoClient(playIso, matchedPkg.expiry_days - 1), lang)}`}</p>}
               <p style={{fontSize:11,color:"var(--mu)",marginTop:3}}>{lang==="th"?"* รอแอดมินยืนยันก่อน ถึงจะหักสิทธิ์จริง (เหมือนการจองปกติ)":"* Admin confirmation required before a credit is actually deducted"}</p>
             </div>
@@ -3476,11 +3485,11 @@ export default function AppV2() {
   const handleConfirmWithPackage = async ({ name, phone, packageId }) => {
     if (!booking || pkgBookingBusy) return;
     setPkgBookingBusy(true);
-    const { slot, court, date } = booking;
-    const { error, available, needed, expiry_date, start_date } = await db.createBookingWithPackage({
-      courtId: court.courtId, customerId: phone, customerName: name,
-      bookingDate: toIso(date), hour: slot.hour, startMinute: slot.startMinute, durationMinutes: slot.durationMinutes, packageId,
-    });
+    const { slot, court, date, courts: bkCourts } = booking;
+    const pkgArgs = { customerId: phone, customerName: name, bookingDate: toIso(date), hour: slot.hour, startMinute: slot.startMinute, durationMinutes: slot.durationMinutes, packageId };
+    const { error, available, needed, expiry_date, start_date } = (bkCourts && bkCourts.length > 1)
+      ? await db.createBookingMultiWithPackage({ ...pkgArgs, courtIds: bkCourts.map(c => c.courtId) })
+      : await db.createBookingWithPackage({ ...pkgArgs, courtId: court.courtId });
     setPkgBookingBusy(false);
     if (error) {
       const msg = {
@@ -3924,14 +3933,14 @@ function AdminDashboard({ token, onLogout }) {
   // ── ตัดสิทธิ์แพ็คเกจ: 60 นาที = 1 ครั้ง / 120 นาที = 2 ครั้ง / 1 สนาม / ทุกชั่วโมงต้องอยู่ในช่วงที่แพ็คครอบคลุม ──
   const nbPkgs = nbInfo?.packages || [];
   const nbUsePkg = !!nb.packageId;
-  const nbUnits = nb.duration === 120 ? 2 : 1;
+  const nbPerCourt = nb.duration === 120 ? 2 : 1; // ครั้งต่อสนาม (60 นาที = 1, 120 นาที = 2)
+  const nbUnits = nbPerCourt * Math.max(1, nb.courts.length); // จอง 2 สนามพร้อมกัน = ตัด 2 เท่า
   const nbPkg = nbPkgs.find(p => String(p.id) === String(nb.packageId)) || null;
   const nbWeekend = nb.date ? [0, 6].includes(new Date(nb.date + "T00:00:00").getDay()) : false;
   const inRangeNb = (p) => !p.expiry_date || (nb.date <= String(p.expiry_date).slice(0, 10) && (!p.first_use_date || nb.date >= String(p.first_use_date).slice(0, 10))); // วันเล่นอยู่ภายในอายุแพ็คเกจ (ยังไม่เริ่มนับ = ใช้ได้ วันเล่นนี้จะเป็นวันแรก)
-  const pkgCoversNb = (p) => Array.from({ length: nbUnits }, (_, i) => Math.floor(nb.startMin / 60) + i).every(h => p.tier === "peak" || !(nbWeekend || h >= 16));
+  const pkgCoversNb = (p) => Array.from({ length: nbPerCourt }, (_, i) => Math.floor(nb.startMin / 60) + i).every(h => p.tier === "peak" || !(nbWeekend || h >= 16));
   const pkgProblem = !nbUsePkg ? "" : !nbPkg ? "กรุณาเลือกแพ็คเกจ"
     : ![60, 120].includes(nb.duration) ? "แพ็คเกจจองได้เฉพาะ 60 หรือ 120 นาที"
-    : nb.courts.length !== 1 ? "แพ็คเกจใช้กับ 1 สนามต่อครั้ง"
     : !inRangeNb(nbPkg) ? (nbPkg.first_use_date && nb.date < String(nbPkg.first_use_date).slice(0, 10) ? `แพ็คเกจนี้เริ่มนับอายุแล้ว ใช้เล่นได้ ${niceDate(nbPkg.first_use_date)} – ${niceDate(nbPkg.expiry_date)} แต่วันที่เล่นที่เลือกอยู่ก่อนวันเริ่มนับ` : `แพ็คเกจนี้ใช้เล่นได้ถึง ${String(nbPkg.expiry_date).slice(0, 10)} แต่วันที่เล่นที่เลือกเลยจากนั้น`)
     : !pkgCoversNb(nbPkg) ? "แพ็คเกจนี้ใช้กับช่วงเวลานี้ไม่ได้ (แพ็ค Off Peak: จ.–ศ. ก่อน 16:00 ทุกชั่วโมงที่จอง)"
     : nbPkg.available < nbUnits ? `สิทธิ์ไม่พอ (ต้องใช้ ${nbUnits} ครั้ง ใช้ได้ ${nbPkg.available} ครั้ง)` : "";
@@ -3963,7 +3972,7 @@ function AdminDashboard({ token, onLogout }) {
   const togglePkg = (on) => setNb(prev => {
     if (!on) return { ...prev, packageId: "", coachOrderId: "" };
     const best = pickBestPkg();
-    return { ...prev, coachOrderId: "", packageId: best ? String(best.id) : "", duration: [60, 120].includes(prev.duration) ? prev.duration : 60, courts: prev.courts.slice(0, 1) };
+    return { ...prev, coachOrderId: "", packageId: best ? String(best.id) : "", duration: [60, 120].includes(prev.duration) ? prev.duration : 60 };
   });
   useEffect(() => {
     setNbInfo(null); setNbInfoErr(null);
@@ -4887,7 +4896,7 @@ const refTag = (b) => { // ชวนเพื่อนมาตี: ป้าย
                     <div style={{display:"flex",gap:8}}>
                       {[1, 2].map(c => {
                         const on = nb.courts.includes(c);
-                        return <button key={c} onClick={() => setNb(p => ({ ...p, courts: p.packageId ? [c] : (on ? p.courts.filter(x => x !== c) : [...p.courts, c].sort()) }))}
+                        return <button key={c} onClick={() => setNb(p => ({ ...p, courts: p.coachOrderId ? [c] : (on ? p.courts.filter(x => x !== c) : [...p.courts, c].sort()) }))}
                           style={{flex:1,padding:"10px 6px",borderRadius:8,border:`2px solid ${on ? "var(--or)" : "var(--dv)"}`,background:on ? "var(--or-bg)" : "#fff",color:on ? "var(--or)" : "var(--mu)",fontWeight:700,fontSize:13,cursor:"pointer"}}>{on ? "✓ " : ""}Court {c}</button>;
                       })}
                     </div>
@@ -4926,7 +4935,7 @@ const refTag = (b) => { // ชวนเพื่อนมาตี: ป้าย
                     {nbPkg && (
                       <p style={{fontSize:13,color:"var(--br)",lineHeight:1.7,margin:0}}>
                         🎟 <b>{nbPkg.tier === "peak" ? "แพ็ค Peak" : "แพ็ค Off Peak"}</b> • เหลือ {nbPkg.remaining_credits}/{nbPkg.total_credits} ครั้ง{nbPkg.reserved_credits > 0 ? ` (ลูกค้าจองค้างรอยืนยัน ${nbPkg.reserved_credits} → ใช้ได้ ${nbPkg.available})` : ""}{nbPkg.expiry_date ? ` • หมดอายุ ${nbPkg.expiry_date}` : ""}<br />
-                        รายการนี้ใช้ <b style={{color:"var(--or)"}}>{nbUnits} ครั้ง</b> ({nb.duration} นาที) → เหลือ {Math.max(0, nbPkg.remaining_credits - nbUnits)} ครั้งหลังตัด • ยืนยันทันที ไม่มียอดชำระ
+                        รายการนี้ใช้ <b style={{color:"var(--or)"}}>{nbUnits} ครั้ง</b> ({nb.courts.length > 1 ? `${nb.courts.length} สนาม × ` : ""}{nb.duration} นาที) → เหลือ {Math.max(0, nbPkg.remaining_credits - nbUnits)} ครั้งหลังตัด • ยืนยันทันที ไม่มียอดชำระ
                       </p>
                     )}
                     {nbPkg && !nbPkg.expiry_date && nbPkg.expiry_days > 0 && !noExpiryPkg(nbPkg) && !pkgProblem && <p style={{fontSize:12,color:"#8a5a00",background:"rgba(255,213,74,.28)",borderRadius:8,padding:"7px 10px",marginTop:8,lineHeight:1.6}}>🗓 แพ็คเกจนี้ยังไม่เริ่มนับอายุ — การจองนี้ (วันเล่น {niceDate(nb.date)}) จะเป็นวันแรก ใช้เล่นได้ {nbPkg.expiry_days} วัน ถึง {niceDate(addDaysIsoClient(nb.date, nbPkg.expiry_days - 1))}</p>}
