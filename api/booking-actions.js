@@ -109,6 +109,14 @@ const PACKAGE_PRICES = {
   peak:    { 2: { price: 1150, days: 7 }, 5: { price: 2750, days: 60 }, 10: { price: 5000, days: 90 } },
 };
 
+// ─── โปร Christmas & New Year MEGA SALE: ราคาชั่วโมงเล่น (ตัดสินจาก "วันที่เล่น") ทุกเวลา ทุกวัน ────────────
+// ต้องตรงกับ XMAS_PROMO ใน nova-tennis.jsx — ใช้กับ 30/60/90/120 นาที (90 = 300 + 390) เซิร์ฟเวอร์เป็นคนตัดสินเสมอ
+// ไม่ซ้อนกับโค้ดส่วนลด / โปรชวนเพื่อน (ผู้ชวนเพื่อนจ่ายราคาปกติ) / ผู้ที่ถูกเพื่อนชวนมาจ่ายราคาปกติ
+const XMAS_PROMO = { startDate: "2026-12-25", endDate: "2027-01-15", prices: { 30: 300, 60: 390, 90: 690, 120: 780 } };
+const xmasPrice = (bookingDate, durationMinutes) =>
+  (typeof bookingDate === "string" && bookingDate >= XMAS_PROMO.startDate && bookingDate <= XMAS_PROMO.endDate)
+    ? (XMAS_PROMO.prices[Number(durationMinutes)] ?? null) : null;
+
 // ─── โปรพิเศษ 11.11 (แพ็คเกจระยะสั้น) — เซิร์ฟเวอร์เป็นคนตัดสินราคา/จำนวนครั้ง/วันใช้งานเสมอ ไม่เชื่อค่าจาก client ───
 // ขายตั้งแต่ startsAt (10 พ.ย. 00:00) ถึง endsAt (17 พ.ย. สิ้นนาที 23:59) เวลาไทย / ไม่จำกัดจำนวนแพ็คเกจต่อคน / ไม่มีกำหนดเริ่มใช้ — อายุแพ็คเกจเริ่มนับจากวันเล่นครั้งแรกที่จองด้วยแพ็คเกจ (กติกาเดียวกับแพ็คเกจปกติ)
 // "ALL" = ใช้ได้ทุกเวลา (tier peak) / "DAY" = จันทร์–ศุกร์ ก่อน 16:00 (tier offpeak) — ต้องตรงกับ PROMO_1111 ใน admin-actions.js และ nova-tennis.jsx (มีเทสต์เทียบไฟล์ไว้)
@@ -122,11 +130,14 @@ const PROMO_1111 = {
     "DAY-3":  { name: "Day Starter",       tier: "offpeak", credits: 3,  price: 1290, days: 30 },
     "DAY-6":  { name: "Day Plus",          tier: "offpeak", credits: 6,  price: 2490, days: 60 },
     "DAY-11": { name: "Day 11.11 Special", tier: "offpeak", credits: 11, price: 4399, days: 111 },
+    // Christmas & New Year Special Package: 15 ชม. ทุกเวลา อายุ 90 วันนับจากวันแรกที่ใช้ — ขายเฉพาะ 25 ธ.ค. 69 – 15 ม.ค. 70 (มีช่วงขายของตัวเอง)
+    "XMAS-15": { name: "Christmas 15 ชม.", label: "Christmas & New Year", tier: "peak", credits: 15, price: 5625, days: 90, startsAt: "2026-12-25T00:00:00+07:00", endsAt: "2027-01-15T23:59:59.999+07:00" },
   },
 };
 const PROMO_TAG = "1111:";
-const promoOpen = () => Date.now() >= Date.parse(PROMO_1111.startsAt) && Date.now() <= Date.parse(PROMO_1111.endsAt);
-const promoNotStarted = () => Date.now() < Date.parse(PROMO_1111.startsAt);
+const promoOpen = (item) => Date.now() >= Date.parse(item?.startsAt || PROMO_1111.startsAt) && Date.now() <= Date.parse(item?.endsAt || PROMO_1111.endsAt);
+const promoNotStarted = (item) => Date.now() < Date.parse(item?.startsAt || PROMO_1111.startsAt);
+const promoName = (item) => `${item?.label ? "" : "โปร 11.11 "}${item?.label || item?.name}${item?.label ? ` ${item.name}` : ""}`;
 
 // ─── ตรวจค่าที่ผู้ใช้ส่งมา (กันคำขอที่ปั้นขึ้นเอง: ระยะเวลาแปลกๆ ราคา ฿0, เวลานอกเวลาทำการ, วันที่ย้อนหลัง/ไกลเกิน, ค่าที่แทรกเข้า URL ของฐานข้อมูล) ──
 const BOOKING_MAX_DAYS_AHEAD = 62; // หน้าเว็บให้จองล่วงหน้าได้ ~1 เดือน เผื่อไว้ 2 เดือน
@@ -329,7 +340,7 @@ async function notifySlipPackage(row) {
     const sentAt = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().substr(11, 5);
     await notifyTelegram(
       `🔔 <b>มีลูกค้าส่งสลิปซื้อแพ็คเกจ</b>\n\n` +
-      `🎟 ${row.promo_code && PROMO_1111.items[String(row.promo_code).slice(PROMO_TAG.length)] ? `โปร 11.11 ${PROMO_1111.items[String(row.promo_code).slice(PROMO_TAG.length)].name} (${row.tier === "peak" ? "ทุกเวลา" : "จ.–ศ. ก่อน 16:00"})` : `แพ็คเกจ ${row.tier === "peak" ? "Peak" : "Off Peak"}`} × ${row.total_credits} ครั้ง\n` +
+      `🎟 ${row.promo_code && PROMO_1111.items[String(row.promo_code).slice(PROMO_TAG.length)] ? `${promoName(PROMO_1111.items[String(row.promo_code).slice(PROMO_TAG.length)])} (${row.tier === "peak" ? "ทุกเวลา" : "จ.–ศ. ก่อน 16:00"})` : `แพ็คเกจ ${row.tier === "peak" ? "Peak" : "Off Peak"}`} × ${row.total_credits} ครั้ง\n` +
       `💰 ยอด: ฿${(row.price || 0).toLocaleString()}\n` +
       `👤 ชื่อ: ${esc(row.customer_name || "-")}\n` +
       `📞 เบอร์: ${row.customer_id}\n` +
@@ -882,19 +893,23 @@ export default async function handler(req, res) {
 
         // โปรโมชั่นจองครั้งแรก — เฉพาะจอง 60 นาที และยังไม่เคยมีการจอง (ที่ไม่ถูกยกเลิก) มาก่อนเลยในระบบ
         // เช็คที่เซิร์ฟเวอร์เสมอ ไม่เชื่อ flag จาก client — ถ้าราคาปกติถูกกว่าอยู่แล้วก็ใช้ราคาปกติ (ลูกค้าได้ราคาที่ถูกที่สุดเสมอ)
-        let isFirstTimePromo = false;
-        const promoPrice = durationMinutes === 60 ? getFirstTimePrice(bookingDate) : null;
+        let isFirstTimePromo = false, isXmasPromo = false;
+        let promoPrice = durationMinutes === 60 ? getFirstTimePrice(bookingDate) : null;
+        // โปร Christmas (ทุกคน ทุกระยะเวลา ตามวันที่เล่น): ถูกกว่าโปรครั้งแรกเสมอ จึงใช้แทนกัน / คนที่ชวนเพื่อนหรือถูกเพื่อนชวนมา = ราคาปกติ
+        const xmas = xmasPrice(bookingDate, durationMinutes);
+        if (xmas != null && !referralPhone && xmas < basePrice && !(await isInvitedFriend(customerId))) {
+          basePrice = xmas; isXmasPromo = true; promoPrice = xmas;
+        } else if (!referralPhone && promoPrice != null && basePrice > promoPrice) {
         // คนที่ "ชวนเพื่อน" ในการจองนี้ = ราคาปกติเสมอ ไม่ได้ราคาโปรลูกค้าใหม่ (ชวนเพื่อนแล้วได้แพ็คเกจฟรีแทน)
-        if (!referralPhone && promoPrice != null && basePrice > promoPrice) {
           const firstTime = await isFirstTimeCustomer(customerId);
           if (firstTime && !(await isInvitedFriend(customerId))) { basePrice = promoPrice; isFirstTimePromo = true; } // ผู้ที่ถูกเพื่อนชวนมาตีไม่ได้โปรจองครั้งแรก (จ่ายราคาปกติ)
         }
         // ลูกค้าใหม่ที่ใส่โค้ดมาด้วย: โปรจองครั้งแรกกับโค้ด "ไม่ซ้อนกัน" แต่ลูกค้าได้ราคาที่ถูกกว่าเสมอ
         //   โค้ดให้ราคาต่ำกว่าโปร → ใช้โค้ด (ตัดสิทธิ์โค้ด ไม่ใช้โปร) / โปรถูกกว่าหรือเท่ากัน → ใช้โปร และไม่ตัดสิทธิ์โค้ด
-        if (isFirstTimePromo && discountCodeId) {
+        if ((isFirstTimePromo || isXmasPromo) && discountCodeId) {
           const peek = await peekDiscount(discountCodeId, regularPrice);
           if (peek.error === "invalid" || peek.error === "expired" || peek.error === "used") { res.status(400).json({ error: "discount_invalid", reason: peek.error }); return; } // โค้ดใช้ไม่ได้จริง → บอกลูกค้า ไม่แอบเงียบ
-          if (!peek.error && regularPrice - peek.amount < promoPrice) { isFirstTimePromo = false; basePrice = regularPrice; }
+          if (!peek.error && regularPrice - peek.amount < promoPrice) { isFirstTimePromo = false; isXmasPromo = false; basePrice = regularPrice; }
         }
 
         // ชวนเพื่อนมาตี: ตรวจเบอร์เพื่อน แล้ว "จองเบอร์เพื่อนไว้" ก่อน (ดัชนีเฉพาะที่ฐานข้อมูลกัน 2 คนชวนเพื่อนคนเดียวกันพร้อมกัน) — ถ้าขั้นตอนถัดไปล้มเหลวจะยกเลิกการจองเบอร์
@@ -913,7 +928,7 @@ export default async function handler(req, res) {
 
         let discountAmount = 0;
         let discountRow = null;
-        if (discountCodeId && !isFirstTimePromo) {
+        if (discountCodeId && !isFirstTimePromo && !isXmasPromo) {
           const claim = await claimDiscount(discountCodeId, basePrice);
           if (claim.error) { await dropReferral(); res.status(400).json({ error: "discount_invalid", reason: claim.error, ...(claim.fixed_price != null ? { fixed_price: claim.fixed_price } : {}) }); return; } // โค้ดหมดอายุ/ถูกใช้แล้ว/ใช้ไม่ได้ — ไม่แอบคิดราคาเต็มโดยลูกค้าไม่รู้
           discountAmount = claim.amount;
@@ -956,7 +971,7 @@ export default async function handler(req, res) {
             `🕐 ${minutesToLabel(startMin)}–${minutesToLabel(endMin)}\n🏷 โค้ด ${esc(discountRow.code)} (฿${discountAmount})`
           );
         }
-        res.status(200).json({ booking: bookingRow, isFirstTimePromo, free: isFree, referral: referralRow ? { phone: referralPhone } : null });
+        res.status(200).json({ booking: bookingRow, isFirstTimePromo, isXmasPromo, free: isFree, referral: referralRow ? { phone: referralPhone } : null });
         return;
       }
 
@@ -1031,7 +1046,9 @@ export default async function handler(req, res) {
           return;
         }
 
-        const unitPrice = getDurationPrice(hour, dateObj, durationMinutes);
+        let unitPrice = getDurationPrice(hour, dateObj, durationMinutes);
+        const xmasUnit = xmasPrice(bookingDate, durationMinutes); // โปร Christmas ต่อสนาม (คนที่ถูกเพื่อนชวนมาจ่ายราคาปกติ)
+        if (xmasUnit != null && xmasUnit < unitPrice && !(await isInvitedFriend(customerId))) unitPrice = xmasUnit;
 
         await sb(`customers`, {
           method: "POST",
@@ -1178,7 +1195,7 @@ export default async function handler(req, res) {
         // โปรพิเศษ 11.11: เลือกด้วยรหัสโปร (เช่น ALL-11) — ประเภท/จำนวนครั้ง/ราคา/อายุ มาจากตารางโปรของเซิร์ฟเวอร์ ไม่ใช่ค่าที่ส่งมา
         const promoItem = p.promo ? PROMO_1111.items[p.promo] : null;
         if (p.promo && !promoItem) { res.status(400).json({ error: "invalid promo" }); return; }
-        if (promoItem && !promoOpen()) { res.status(400).json({ error: promoNotStarted() ? "promo_not_started" : "promo_ended" }); return; }
+        if (promoItem && !promoOpen(promoItem)) { res.status(400).json({ error: promoNotStarted(promoItem) ? "promo_not_started" : "promo_ended" }); return; }
         const tier = promoItem ? promoItem.tier : p.tier;
         const credits = promoItem ? promoItem.credits : p.credits;
         if (!["offpeak", "peak"].includes(tier)) { res.status(400).json({ error: "invalid tier" }); return; }
