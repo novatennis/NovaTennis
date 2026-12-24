@@ -1053,7 +1053,7 @@ function ReferralBanner({ lang = "th", onClick }) {
     <div data-testid="ref-banner" style={{position:"relative",marginTop:12,borderRadius:16,overflow:"hidden",color:"#fff",background:"linear-gradient(110deg,#834421 0%,#C25A00 42%,#F87500 100%)",border:"2px solid #FFD54A",boxShadow:"0 8px 26px rgba(248,117,0,.45), 0 0 0 3px rgba(248,117,0,.15)"}}>
       <span style={{position:"absolute",top:-34,right:-24,width:110,height:110,borderRadius:"50%",background:"rgba(255,255,255,.08)",pointerEvents:"none"}} />
       <span style={{position:"absolute",bottom:-46,left:56,width:120,height:120,borderRadius:"50%",background:"rgba(255,255,255,.06)",pointerEvents:"none"}} />
-      <span style={{position:"absolute",bottom:(open ? undefined : 7),top:(open ? 70 : undefined),right:12,background:"#FFD54A",color:"#5A3A00",borderRadius:20,padding:"2px 9px",fontSize:10.5,fontWeight:800,boxShadow:"0 2px 6px rgba(0,0,0,.25)",letterSpacing:.2,pointerEvents:"none"}}>🎁 {th ? "โปรใหม่" : "NEW"}</span>
+      
       <button onClick={onClick} data-testid="ref-banner-go" style={{position:"relative",display:"flex",alignItems:"center",gap:12,width:"100%",padding:"12px 12px 4px",border:"none",background:"none",color:"inherit",textAlign:"left",cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif"}}>
         <span style={{flexShrink:0,width:52,height:52,borderRadius:"50%",background:"#fff",display:"flex",alignItems:"center",justifyContent:"center",fontSize:28,boxShadow:"0 0 0 3px #FFD54A, 0 3px 8px rgba(0,0,0,.25)"}}>👫</span>
         <span style={{flex:1,minWidth:0}}>
@@ -1091,23 +1091,23 @@ function XmasBanner({ lang = "th", goBook, goPackage, packageOpen }) {
     "15-hour package ฿5,625 (avg ฿375/hr): on sale 25 Dec 2026 – 15 Jan 2027 only • any time • valid 90 days from first use • not combinable with discount codes.",
   ];
   return (
-    <div style={{padding:"14px 16px 0"}} data-testid="xmas-banner">
-      <div style={{position:"relative",overflow:"hidden",borderRadius:20,padding:"16px 14px 14px",textAlign:"center",color:"#fff",background:"linear-gradient(165deg,#C8321E 0%,#F47E1F 62%,#FFB347 100%)",boxShadow:"0 6px 20px rgba(200,50,30,.28)"}}>
+    <div style={{marginTop:12}} data-testid="xmas-banner">
+      <div style={{position:"relative",overflow:"hidden",borderRadius:18,padding:"16px 14px 14px",textAlign:"center",color:"#fff",background:"linear-gradient(165deg,#0B4A2E 0%,#146B42 55%,#1E8A55 100%)",border:"2px solid #FFD54A",boxShadow:"0 8px 24px rgba(11,74,46,.4), 0 0 0 3px rgba(200,50,30,.18)"}}>
         <span aria-hidden="true" style={{position:"absolute",top:6,left:10,fontSize:22}}>🎄</span>
         <span aria-hidden="true" style={{position:"absolute",top:6,right:10,fontSize:22}}>❄️</span>
-        <p style={{fontSize:11.5,fontWeight:800,letterSpacing:2,opacity:.95}}>CHRISTMAS &amp; NEW YEAR</p>
-        <p style={{display:"inline-block",marginTop:4,background:"#5E97AE",borderRadius:8,padding:"3px 14px",fontSize:17,fontWeight:900,letterSpacing:.5}}>MEGA SALE!</p>
-        <p style={{fontSize:13,fontWeight:800,marginTop:8}}>ALL TIME ONLY</p>
-        <p data-testid="xmas-price" style={{fontSize:64,fontWeight:900,lineHeight:1,textShadow:"0 3px 0 rgba(120,30,10,.45)"}}>฿{P[60]}<span style={{fontSize:18,fontWeight:800}}>{th ? " / ชม." : " / hr"}</span></p>
-        <p style={{fontSize:12.5,fontWeight:700,marginTop:4}}>📅 {th ? "วันเล่น 25 ธ.ค. 69 – 15 ม.ค. 70 • ราคาพิเศษสุดๆ ในรอบปี!" : "Play dates 25 Dec 2026 – 15 Jan 2027"}</p>
+        <p style={{fontSize:12,fontWeight:800,letterSpacing:2.5,color:"#FFD54A"}}>CHRISTMAS &amp; NEW YEAR</p>
+        <p style={{display:"inline-block",marginTop:4,background:"#C8321E",border:"1.5px dashed #FFE9A8",borderRadius:8,padding:"3px 16px",fontSize:17,fontWeight:900,letterSpacing:.5,color:"#fff"}}>MEGA SALE!</p>
+        <p style={{fontSize:13,fontWeight:800,marginTop:8,color:"#FFF3D0"}}>ALL TIME ONLY</p>
+        <p data-testid="xmas-price" style={{fontSize:64,fontWeight:900,lineHeight:1,color:"#FFD54A",textShadow:"0 3px 0 rgba(120,20,10,.55), 0 0 18px rgba(255,213,74,.35)"}}>฿{P[60]}<span style={{fontSize:18,fontWeight:800,color:"#fff"}}>{th ? " / ชม." : " / hr"}</span></p>
+        <p style={{fontSize:12.5,fontWeight:700,marginTop:4,color:"#FFF3D0"}}>📅 {th ? "วันเล่น 25 ธ.ค. 69 – 15 ม.ค. 70 • ราคาพิเศษสุดๆ ในรอบปี!" : "Play dates 25 Dec 2026 – 15 Jan 2027"}</p>
         <div style={{display:"flex",gap:6,justifyContent:"center",flexWrap:"wrap",marginTop:8}}>
-          {[30, 60, 90, 120].map(m => <span key={m} style={{background:"rgba(0,0,0,.25)",borderRadius:14,padding:"3px 10px",fontSize:11.5,fontWeight:700}}>{m} {th ? "นาที" : "min"} <b style={{color:"#FFE27A"}}>฿{P[m]}</b></span>)}
+          {[30, 60, 90, 120].map(m => <span key={m} style={{background:"rgba(0,0,0,.28)",border:"1px solid rgba(255,213,74,.5)",borderRadius:14,padding:"3px 10px",fontSize:11.5,fontWeight:700}}>{m} {th ? "นาที" : "min"} <b style={{color:"#FFD54A"}}>฿{P[m]}</b></span>)}
         </div>
         <div style={{display:"flex",gap:8,marginTop:12}}>
-          <button onClick={goBook} data-testid="xmas-book" style={{flex:1,border:"none",borderRadius:24,padding:"11px 6px",background:"#fff",color:"#B5200A",fontWeight:900,fontSize:14.5,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif"}}>{th ? "จองเลย →" : "Book now →"}</button>
-          <button onClick={goPackage} data-testid="xmas-package" style={{flex:1.3,border:"1.5px solid #fff",borderRadius:24,padding:"11px 6px",background:"rgba(255,255,255,.14)",color:"#fff",fontWeight:800,fontSize:13,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif",lineHeight:1.3}}>🎟 {th ? `แพ็คเกจ ${it.credits} ชม. ฿${it.price.toLocaleString()}` : `${it.credits}-hr package ฿${it.price.toLocaleString()}`}<span style={{display:"block",fontSize:10.5,fontWeight:600}}>{th ? (packageOpen ? "เฉลี่ย ฿375/ชม. • อายุ 90 วัน" : "เปิดขาย 25 ธ.ค. เวลา 00:00") : (packageOpen ? "avg ฿375/hr • 90 days" : "on sale from 25 Dec 00:00")}</span></button>
+          <button onClick={goBook} data-testid="xmas-book" style={{flex:1,border:"none",borderRadius:24,padding:"11px 6px",background:"#C8321E",color:"#fff",boxShadow:"0 3px 0 #8E1F12",fontWeight:900,fontSize:14.5,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif"}}>{th ? "จองเลย →" : "Book now →"}</button>
+          <button onClick={goPackage} data-testid="xmas-package" style={{flex:1.3,border:"1.5px solid #FFD54A",borderRadius:24,padding:"11px 6px",background:"rgba(255,213,74,.14)",color:"#FFF3D0",fontWeight:800,fontSize:13,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif",lineHeight:1.3}}>🎟 {th ? `แพ็คเกจ ${it.credits} ชม. ฿${it.price.toLocaleString()}` : `${it.credits}-hr package ฿${it.price.toLocaleString()}`}<span style={{display:"block",fontSize:10.5,fontWeight:600}}>{th ? (packageOpen ? "เฉลี่ย ฿375/ชม. • อายุ 90 วัน" : "เปิดขาย 25 ธ.ค. เวลา 00:00") : (packageOpen ? "avg ฿375/hr • 90 days" : "on sale from 25 Dec 00:00")}</span></button>
         </div>
-        <button onClick={() => setOpen(o => !o)} data-testid="xmas-terms-toggle" style={{marginTop:10,background:"none",border:"none",color:"#fff",textDecoration:"underline",fontSize:12,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif"}}>{open ? (th ? "ซ่อนเงื่อนไข" : "Hide terms") : (th ? "ดูเงื่อนไขโปร" : "Promo terms")}</button>
+        <button onClick={() => setOpen(o => !o)} data-testid="xmas-terms-toggle" style={{marginTop:10,background:"none",border:"none",color:"#FFE9A8",textDecoration:"underline",fontSize:12,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif"}}>{open ? (th ? "ซ่อนเงื่อนไข" : "Hide terms") : (th ? "ดูเงื่อนไขโปร" : "Promo terms")}</button>
         {open && <ol data-testid="xmas-terms" style={{textAlign:"left",margin:"8px 0 0",paddingLeft:18,fontSize:11.5,lineHeight:1.65}}>{terms.map((x, i) => <li key={i}>{x}</li>)}</ol>}
       </div>
     </div>
@@ -1174,6 +1174,7 @@ function HomePage({ goBook, goPackage, goCoach, lang="th" }) {
           <p data-testid="home-tagline" style={{color:"var(--br)",fontSize:13,fontWeight:700,textAlign:"center",margin:"0 0 10px",lineHeight:1.5}}>{lang==="th"?"สนามออโต้เทนนิสในร่ม • ระบบปรับอากาศ • พร้อมรองรับทุกระดับ":"Indoor auto Tennis • Air Conditioned • All Levels Welcome"}</p>
           <img {...webpFirst("/court-photo.png")} alt="NOVA Tennis Court" decoding="async" style={{width:"100%",maxWidth:520,borderRadius:16,boxShadow:"0 8px 30px rgba(102,57,36,.18)",display:"block",margin:"0 auto"}} />
           <button className="btn-primary" data-testid="home-book" onClick={goBook} style={{marginTop:14}}>{t.bookNow}</button>
+          {xmas.show && <XmasBanner lang={lang} goBook={goBook} goPackage={() => { window.__xmasScroll = true; goPackage(); }} packageOpen={xmas.packageOpen} />}
           <ReferralBanner lang={lang} onClick={goBook} />
         </div>
       </div>
@@ -1209,8 +1210,6 @@ function HomePage({ goBook, goPackage, goCoach, lang="th" }) {
           </div>
         )}
       </div>
-
-      {xmas.show && <XmasBanner lang={lang} goBook={goBook} goPackage={() => { window.__xmasScroll = true; goPackage(); }} packageOpen={xmas.packageOpen} />}
 
       {/* โปรจองครั้งแรก (ถาวร ไม่มีวันหมดอายุ) + แพ็คเกจ: ปกติวางคู่กัน / ช่วงโปร 11.11 แบนเนอร์ไฟอยู่บนสุด แล้วตามด้วยแถบโปรจองครั้งแรก */}
       {(() => {
@@ -1447,6 +1446,7 @@ function BookingPage({ onProceed, lang="th", firstTime=null }) {
   const [bookedByCourt, setBookedByCourt] = useState({}); // { courtId: [[start,end],...] }
   const [loading, setLoading] = useState(false);
   const isGroup = courts.length > 1;
+  const xmasSale = useXmasSale(); // ช่วงโปร Christmas: ไม่แสดงกล่องเขียวราคาโปรลูกค้าใหม่ 450/490
   const ready = date && courts.length > 0 && duration && slot;
   const selKey = courts.map(c => c.courtId).sort().join(",");
   // ราคาโปรจองครั้งแรกของวันที่เลือก (ลูกค้าใหม่ • 60 นาที • 1 สนาม) — แสดงให้เห็นตั้งแต่หน้าเลือกเวลา ราคาจริงเซิร์ฟเวอร์คิดซ้ำอีกชั้นตอนจอง
@@ -1522,7 +1522,7 @@ function BookingPage({ onProceed, lang="th", firstTime=null }) {
 
   return (
     <div style={{padding:"20px 16px 100px",display:"flex",flexDirection:"column",gap:22}} className="fu">
-      {firstTime?.eligible && firstTime.weekday && firstTime.weekend && !(date && xmasUnitPrice(date, 60) != null) && (
+      {firstTime?.eligible && firstTime.weekday && firstTime.weekend && !xmasSale.show && (
         <div data-testid="ft-banner" style={{display:"flex",gap:11,alignItems:"flex-start",padding:"13px 14px",borderRadius:12,border:"1.5px solid #2d7a4f",background:"rgba(45,122,79,.09)"}}>
           <span style={{fontSize:24,lineHeight:1}}>🎉</span>
           <div>
