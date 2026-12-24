@@ -370,6 +370,20 @@ function getDurationPrice(startHour, dateObj, durationMinutes) {
   const price = numHours * rate[60] + (remainder === 30 ? rate[30] : 0);
   return { price, peak: isPeak };
 }
+// โปร Christmas & New Year MEGA SALE — ชั่วโมงละ ฿390 ทุกเวลา ทุกวัน ตาม "วันที่เล่น" 25 ธ.ค. 69 – 15 ม.ค. 70 (แสดงผลเท่านั้น — เซิร์ฟเวอร์ตัดสินราคาจริง ต้องตรงกับ XMAS_PROMO ใน api/booking-actions.js)
+// 30 / 60 / 90 / 120 นาที = 300 / 390 / 690 / 780 • ไม่ซ้อนกับโค้ดส่วนลดและโปรชวนเพื่อน (ผู้ชวนเพื่อน/ผู้ที่ถูกชวนจ่ายราคาปกติ)
+const XMAS_PROMO = { startDate: "2026-12-25", endDate: "2027-01-15", prices: { 30: 300, 60: 390, 90: 690, 120: 780 }, endsAtMs: Date.parse("2027-01-15T23:59:59.999+07:00") };
+const xmasUnitPrice = (dateObj, durationMinutes) => {
+  if (!dateObj) return null;
+  const iso = toIso(dateObj);
+  return (iso >= XMAS_PROMO.startDate && iso <= XMAS_PROMO.endDate) ? (XMAS_PROMO.prices[durationMinutes] ?? null) : null;
+};
+function useXmasSale() { // ป้ายโปร/แพ็คเกจแสดงตั้งแต่ตอนนี้จนถึงปิดโปร (ราคาเริ่มใช้กับวันเล่น 25 ธ.ค.) / แพ็คเกจเปิดขาย 25 ธ.ค. 00:00 เวลาไทย
+  const [now, setNow] = useState(() => Date.now());
+  const finished = now > XMAS_PROMO.endsAtMs;
+  useEffect(() => { if (finished) return; const id = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(id); }, [finished]);
+  return { show: !finished, packageOpen: now >= Date.parse("2026-12-25T00:00:00+07:00") && !finished };
+}
 // สำหรับจุดที่ต้องการราคาอ้างอิงต่อชั่วโมง (เช่น สรุปราคาหน้าแรก)
 function getSlotPrice(hour, dateObj) { return getDurationPrice(hour, dateObj, 60); }
 
@@ -388,12 +402,13 @@ const PROMO_1111 = {
     { code: "DAY-3",  group: "day", name: "Day Starter",       tier: "offpeak", credits: 3,  price: 1290, days: 30 },
     { code: "DAY-6",  group: "day", name: "Day Plus",          tier: "offpeak", credits: 6,  price: 2490, days: 60 },
     { code: "DAY-11", group: "day", name: "Day 11.11 Special", tier: "offpeak", credits: 11, price: 4399, days: 111 },
+    { code: "XMAS-15", group: "xmas", label: "Christmas & New Year", name: "Special Package", tier: "peak", credits: 15, price: 5625, days: 90 }, // ขาย 25 ธ.ค. 69 – 15 ม.ค. 70 (ช่วงขายของตัวเอง — ดู useXmasSale)
   ],
 };
 const promoOf = (code) => PROMO_1111.items.find(i => code === "1111:" + i.code) || null;
 const promoNormal = (it) => it.credits * (it.tier === "peak" ? 590 : 490);      // ราคาปกติถ้าจ่ายรายชั่วโมง
 const promoAvg = (it) => Math.round(it.price / it.credits);
-const promoLabel = (it, th = true) => `🔥 11.11 ${it.name} • ${it.credits} ${th ? "ครั้ง" : "sessions"} (${it.tier === "peak" ? (th ? "ทุกเวลา" : "all times") : (th ? "จ.–ศ. ก่อน 16:00" : "Mon–Fri before 16:00")})`;
+const promoLabel = (it, th = true) => `${it.label ? "🎄" : "🔥 11.11"} ${it.label ? it.label + " " : ""}${it.name} • ${it.credits} ${th ? "ครั้ง" : "sessions"} (${it.tier === "peak" ? (th ? "ทุกเวลา" : "all times") : (th ? "จ.–ศ. ก่อน 16:00" : "Mon–Fri before 16:00")})`;
 function usePromo1111() { // โปรเปิดเฉพาะช่วงเริ่มขาย–ปิดขาย (เวลาไทย) แล้วเปิด/ปิดเอง — ตรวจเวลาทุก 30 วินาทีเท่านั้น (ไม่วาดหน้าใหม่ทุกวินาที) หยุดตรวจเมื่อจบโปรแล้ว
   const [now, setNow] = useState(() => Date.now());
   const finished = now > PROMO_1111.endsAtMs;
@@ -1059,8 +1074,49 @@ function ReferralBanner({ lang = "th", onClick }) {
   );
 }
 
+// แบนเนอร์โปร Christmas & New Year MEGA SALE (หน้าแรก) — ราคาชั่วโมงเล่น ฿390 + แพ็คเกจ 15 ชม. ฿5,625
+function XmasBanner({ lang = "th", goBook, goPackage, packageOpen }) {
+  const th = lang === "th";
+  const [open, setOpen] = useState(false);
+  const P = XMAS_PROMO.prices, it = PROMO_1111.items.find(i => i.code === "XMAS-15");
+  const terms = th ? [
+    "ราคาโปรนับตาม \"วันที่เล่น\" 25 ธ.ค. 69 – 15 ม.ค. 70 ใช้ได้ทุกเวลา ทุกวัน (รวมเสาร์–อาทิตย์และหลัง 16:00) • ลูกค้าใหม่ได้ราคานี้ทันที",
+    "ราคา: 30 นาที ฿300 • 60 นาที ฿390 • 90 นาที ฿690 • 120 นาที ฿780 (จอง 2 สนามคิดต่อสนาม)",
+    "ราคาโปรใช้ร่วมกับโค้ดส่วนลดและโปรชวนเพื่อนไม่ได้ — ถ้าต้องการชวนเพื่อนมาตี (ใส่เบอร์เพื่อนตอนยืนยันการจอง) จะจ่ายราคาปกติและได้แพ็คเกจฟรีตามเงื่อนไขโปรชวนเพื่อน",
+    "แพ็คเกจ 15 ชม. ฿5,625 (เฉลี่ย ฿375/ชม.): ซื้อได้เฉพาะ 25 ธ.ค. 69 – 15 ม.ค. 70 • ใช้ได้ทุกเวลา • อายุ 90 วันนับจากวันแรกที่ใช้งาน • ไม่ใช้ร่วมกับโค้ดส่วนลด",
+  ] : [
+    "Promo price applies to the play date, 25 Dec 2026 – 15 Jan 2027, any time, any day (incl. weekends and after 4 PM). New customers get this price right away.",
+    "Prices: 30 min ฿300 • 60 min ฿390 • 90 min ฿690 • 120 min ฿780 (per court when booking 2 courts).",
+    "Cannot be combined with discount codes or bring-a-friend — bringing a friend (enter their number at checkout) means the regular price plus the friend-offer free package.",
+    "15-hour package ฿5,625 (avg ฿375/hr): on sale 25 Dec 2026 – 15 Jan 2027 only • any time • valid 90 days from first use • not combinable with discount codes.",
+  ];
+  return (
+    <div style={{padding:"14px 16px 0"}} data-testid="xmas-banner">
+      <div style={{position:"relative",overflow:"hidden",borderRadius:20,padding:"16px 14px 14px",textAlign:"center",color:"#fff",background:"linear-gradient(165deg,#C8321E 0%,#F47E1F 62%,#FFB347 100%)",boxShadow:"0 6px 20px rgba(200,50,30,.28)"}}>
+        <span aria-hidden="true" style={{position:"absolute",top:6,left:10,fontSize:22}}>🎄</span>
+        <span aria-hidden="true" style={{position:"absolute",top:6,right:10,fontSize:22}}>❄️</span>
+        <p style={{fontSize:11.5,fontWeight:800,letterSpacing:2,opacity:.95}}>CHRISTMAS &amp; NEW YEAR</p>
+        <p style={{display:"inline-block",marginTop:4,background:"#5E97AE",borderRadius:8,padding:"3px 14px",fontSize:17,fontWeight:900,letterSpacing:.5}}>MEGA SALE!</p>
+        <p style={{fontSize:13,fontWeight:800,marginTop:8}}>ALL TIME ONLY</p>
+        <p data-testid="xmas-price" style={{fontSize:64,fontWeight:900,lineHeight:1,textShadow:"0 3px 0 rgba(120,30,10,.45)"}}>฿{P[60]}<span style={{fontSize:18,fontWeight:800}}>{th ? " / ชม." : " / hr"}</span></p>
+        <p style={{fontSize:12.5,fontWeight:700,marginTop:4}}>📅 {th ? "วันเล่น 25 ธ.ค. 69 – 15 ม.ค. 70 • ราคาพิเศษสุดๆ ในรอบปี!" : "Play dates 25 Dec 2026 – 15 Jan 2027"}</p>
+        <div style={{display:"flex",gap:6,justifyContent:"center",flexWrap:"wrap",marginTop:8}}>
+          {[30, 60, 90, 120].map(m => <span key={m} style={{background:"rgba(0,0,0,.25)",borderRadius:14,padding:"3px 10px",fontSize:11.5,fontWeight:700}}>{m} {th ? "นาที" : "min"} <b style={{color:"#FFE27A"}}>฿{P[m]}</b></span>)}
+        </div>
+        <div style={{display:"flex",gap:8,marginTop:12}}>
+          <button onClick={goBook} data-testid="xmas-book" style={{flex:1,border:"none",borderRadius:24,padding:"11px 6px",background:"#fff",color:"#B5200A",fontWeight:900,fontSize:14.5,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif"}}>{th ? "จองเลย →" : "Book now →"}</button>
+          <button onClick={goPackage} data-testid="xmas-package" style={{flex:1.3,border:"1.5px solid #fff",borderRadius:24,padding:"11px 6px",background:"rgba(255,255,255,.14)",color:"#fff",fontWeight:800,fontSize:13,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif",lineHeight:1.3}}>🎟 {th ? `แพ็คเกจ ${it.credits} ชม. ฿${it.price.toLocaleString()}` : `${it.credits}-hr package ฿${it.price.toLocaleString()}`}<span style={{display:"block",fontSize:10.5,fontWeight:600}}>{th ? (packageOpen ? "เฉลี่ย ฿375/ชม. • อายุ 90 วัน" : "เปิดขาย 25 ธ.ค. เวลา 00:00") : (packageOpen ? "avg ฿375/hr • 90 days" : "on sale from 25 Dec 00:00")}</span></button>
+        </div>
+        <button onClick={() => setOpen(o => !o)} data-testid="xmas-terms-toggle" style={{marginTop:10,background:"none",border:"none",color:"#fff",textDecoration:"underline",fontSize:12,cursor:"pointer",fontFamily:"'Noto Sans Thai',sans-serif"}}>{open ? (th ? "ซ่อนเงื่อนไข" : "Hide terms") : (th ? "ดูเงื่อนไขโปร" : "Promo terms")}</button>
+        {open && <ol data-testid="xmas-terms" style={{textAlign:"left",margin:"8px 0 0",paddingLeft:18,fontSize:11.5,lineHeight:1.65}}>{terms.map((x, i) => <li key={i}>{x}</li>)}</ol>}
+      </div>
+    </div>
+  );
+}
+
 function HomePage({ goBook, goPackage, goCoach, lang="th" }) {
   const promo = usePromo1111();
+  const xmas = useXmasSale();
   const t = T[lang];
   const now = new Date();
   const inPromo = now <= PROMO_END;
@@ -1153,6 +1209,8 @@ function HomePage({ goBook, goPackage, goCoach, lang="th" }) {
           </div>
         )}
       </div>
+
+      {xmas.show && <XmasBanner lang={lang} goBook={goBook} goPackage={() => { window.__xmasScroll = true; goPackage(); }} packageOpen={xmas.packageOpen} />}
 
       {/* โปรจองครั้งแรก (ถาวร ไม่มีวันหมดอายุ) + แพ็คเกจ: ปกติวางคู่กัน / ช่วงโปร 11.11 แบนเนอร์ไฟอยู่บนสุด แล้วตามด้วยแถบโปรจองครั้งแรก */}
       {(() => {
@@ -1398,7 +1456,13 @@ function BookingPage({ onProceed, lang="th", firstTime=null }) {
     const v = (dow === 0 || dow === 6) ? firstTime.weekend : firstTime.weekday;
     return Number.isFinite(v) && v > 0 ? v : null;
   })();
-  const slotPromo = (ts) => (ftPromo != null && ftPromo < ts.price) ? ftPromo : null;
+  // โปร Christmas: ตามวันที่เล่น ทุกระยะเวลา/ทุกสนาม (ผู้ที่ถูกเพื่อนชวนมาจ่ายราคาปกติ)
+  const xmasUnit = (date && duration && !firstTime?.invited) ? xmasUnitPrice(date, duration) : null;
+  const xmasTotal = xmasUnit != null ? xmasUnit * Math.max(1, courts.length) : null;
+  const slotPromo = (ts) => {
+    if (xmasTotal != null) return xmasTotal < ts.price ? xmasTotal : null;
+    return (ftPromo != null && ftPromo < ts.price) ? ftPromo : null;
+  };
 
   const toggleCourt = (c) => {
     setCourts(prev => prev.some(x => x.courtId === c.courtId) ? prev.filter(x => x.courtId !== c.courtId) : [...prev, c]);
@@ -1458,7 +1522,7 @@ function BookingPage({ onProceed, lang="th", firstTime=null }) {
 
   return (
     <div style={{padding:"20px 16px 100px",display:"flex",flexDirection:"column",gap:22}} className="fu">
-      {firstTime?.eligible && firstTime.weekday && firstTime.weekend && (
+      {firstTime?.eligible && firstTime.weekday && firstTime.weekend && !(date && xmasUnitPrice(date, 60) != null) && (
         <div data-testid="ft-banner" style={{display:"flex",gap:11,alignItems:"flex-start",padding:"13px 14px",borderRadius:12,border:"1.5px solid #2d7a4f",background:"rgba(45,122,79,.09)"}}>
           <span style={{fontSize:24,lineHeight:1}}>🎉</span>
           <div>
@@ -1526,7 +1590,7 @@ function BookingPage({ onProceed, lang="th", firstTime=null }) {
             );
           })}
         </div>
-        {firstTime?.eligible && duration && duration !== 60 && !isGroup && (
+        {firstTime?.eligible && duration && duration !== 60 && !isGroup && xmasTotal == null && (
           <p data-testid="ft-dur-note" style={{fontSize:11.5,color:"#1f6b41",marginTop:8,lineHeight:1.6}}>🎉 {lang==="th" ? "ราคาโปรลูกค้าใหม่ใช้กับการจอง 60 นาทีเท่านั้น" : "The new-customer price applies to 60-minute bookings only."}</p>
         )}
       </section>
@@ -1554,7 +1618,8 @@ function BookingPage({ onProceed, lang="th", firstTime=null }) {
               <Dot color="var(--or)" label={`฿${availableSlots.find(s=>!s.peak)?.price ?? "-"} · Off Peak${isGroup?(lang==="th"?" (รวม 2 สนาม)":" (both courts)"):""}`} />
               <Dot color="var(--bl)" label={`฿${availableSlots.find(s=>s.peak)?.price ?? "-"} · Peak${isGroup?(lang==="th"?" (รวม 2 สนาม)":" (both courts)"):""}`} />
             </div>
-            {ftPromo != null && <p data-testid="ft-slot-note" style={{fontSize:12,color:"#1f6b41",fontWeight:700,marginBottom:6}}>🎉 {lang==="th" ? "ราคาสีเขียว = ราคาโปรลูกค้าใหม่ของคุณ" : "Green price = your new-customer price"}</p>}
+            {xmasTotal != null && <p data-testid="xmas-slot-note" style={{fontSize:12,color:"#1f6b41",fontWeight:700,marginBottom:6}}>🎄 {lang==="th" ? "ราคาสีเขียว = ราคาโปร Christmas & New Year (ใช้ร่วมกับโค้ดส่วนลดหรือโปรชวนเพื่อนไม่ได้)" : "Green price = Christmas & New Year price (can't be combined with discount codes or bring-a-friend)"}</p>}
+            {xmasTotal == null && ftPromo != null && <p data-testid="ft-slot-note" style={{fontSize:12,color:"#1f6b41",fontWeight:700,marginBottom:6}}>🎉 {lang==="th" ? "ราคาสีเขียว = ราคาโปรลูกค้าใหม่ของคุณ" : "Green price = your new-customer price"}</p>}
             <p style={{fontSize:12,color:"var(--mu)",marginBottom:8}}>{lang==="th" ? `แตะเวลาเริ่ม — เล่นต่อเนื่อง ${duration} นาที` : `Tap a start time — ${duration} minutes of play`}</p>
             <div data-testid="slot-grid" style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(78px,1fr))",gap:8}}>
               {availableSlots.map(ts => {
@@ -1666,31 +1731,37 @@ function CheckoutPage({ booking, onCancel, onConfirm, onConfirmWithPackage, onCo
   const [ftChecking, setFtChecking] = useState(false); // กำลังเช็คสิทธิ์โปรอยู่ — ยังไม่ให้กดยืนยัน กันราคาที่เห็นไม่ตรงกับที่ระบบคิดจริง
   useEffect(() => {
     setFirstTimePrice(null); setInvitedFriend(false);
-    if (!phoneOk || slot.durationMinutes < 60 || isGroup) { setFtChecking(false); return; }
+    const needXmasInfo = xmasUnitPrice(date, slot.durationMinutes) != null; // โปร Christmas: ต้องรู้ว่าเป็นผู้ที่ถูกเพื่อนชวนมาไหม (จ่ายราคาปกติ) ทุกระยะเวลา/ทุกสนาม
+    if (!phoneOk || ((slot.durationMinutes < 60 || isGroup) && !needXmasInfo)) { setFtChecking(false); return; }
     let cancelled = false;
     setFtChecking(true);
     db.firstTimeInfo(phone, toIso(date))
-      .then(r => { if (!cancelled) { setFirstTimePrice(slot.durationMinutes === 60 ? r.price : null); setInvitedFriend(!!r.invited); } })
+      .then(r => { if (!cancelled) { setFirstTimePrice(slot.durationMinutes === 60 && !isGroup ? r.price : null); setInvitedFriend(!!r.invited); } })
       .catch(() => {})
       .finally(() => { if (!cancelled) setFtChecking(false); });
     return () => { cancelled = true; };
   }, [phone, phoneOk, slot.durationMinutes, isGroup, date]);
   // ชวนเพื่อนมาตี: ถ้ากรอกเบอร์เพื่อนครบ 10 หลักและยังไม่ถูกปฏิเสธ → การจองนี้เป็นราคาปกติ ไม่ได้ราคาโปรลูกค้าใหม่ (เซิร์ฟเวอร์ตัดสินแบบเดียวกัน)
   const friendOn = !isGroup && !useCredit && slot.durationMinutes >= 60 && friendPhone.length === 10 && friendChk.status !== "bad";
-  const promoAvail = !isGroup && firstTimePrice != null && firstTimePrice < slot.price && !matchedPkg && !friendOn; // ลูกค้าใหม่มีสิทธิ์โปรจองครั้งแรก (ยังไม่ได้ตัดสินว่าจะใช้โปรหรือโค้ด)
+  // โปร Christmas (ตามวันที่เล่น ทุกคน ทุกระยะเวลา): ใช้แทนโปรจองครั้งแรก ไม่ซ้อนกับโค้ด/ชวนเพื่อน — ผู้ที่ถูกเพื่อนชวนมาจ่ายราคาปกติ
+  const xmasUnit = invitedFriend ? null : xmasUnitPrice(date, slot.durationMinutes);
+  const xmasP = xmasUnit != null ? xmasUnit * (isGroup ? courts.length : 1) : null;
+  const xmasOn = xmasP != null && xmasP < slot.price && !useCredit && !friendOn; // ผู้ที่มีแพ็คเกจแต่เลือกจ่ายเงินสดก็ได้ราคาโปร
+  const specialPrice = xmasOn ? xmasP : firstTimePrice;
+  const promoAvail = xmasOn || (!isGroup && firstTimePrice != null && firstTimePrice < slot.price && !matchedPkg && !friendOn); // ลูกค้าใหม่มีสิทธิ์โปรจองครั้งแรก (ยังไม่ได้ตัดสินว่าจะใช้โปรหรือโค้ด)
   // ผลของโค้ดต่อ "ราคาปกติ" ของรายการนี้ (เซิร์ฟเวอร์คิดจากราคาปกติเช่นกัน)
   const calcDiscountOn = (d, price) => {
     if (!d) return 0;
     if (d.fixed_price != null) return Math.max(0, price - d.fixed_price);   // โค้ด "ราคาสุดท้าย": เหลือเท่าที่ตั้ง (ไม่ทำให้แพงขึ้น)
     return Math.min(price, d.discount_amount > 0 ? d.discount_amount : Math.round(price * d.discount_percent / 100));   // ส่วนลดไม่เกินราคา (โค้ดมูลค่ามากกว่าราคา = ฟรี)
   };
-  const codeSaves = (!isGroup && discount) ? calcDiscountOn(discount, slot.price) : 0;
+  const codeSaves = (!isGroup && !xmasOn && discount) ? calcDiscountOn(discount, slot.price) : 0;
   const codeFinal = codeSaves > 0 ? Math.max(0, slot.price - codeSaves) : null;
   // ลูกค้าใหม่ได้ "ราคาที่ถูกกว่า" ระหว่างโปรจองครั้งแรกกับโค้ด ไม่ซ้อนกัน (กติกาเดียวกับเซิร์ฟเวอร์): โค้ดต้องถูกกว่าโปรจริงๆ — เท่ากัน/แพงกว่า = ใช้โปร และไม่ตัดสิทธิ์โค้ด
-  const codeBeatsPromo = promoAvail && codeFinal != null && codeFinal < firstTimePrice;
+  const codeBeatsPromo = promoAvail && codeFinal != null && codeFinal < specialPrice;
   const firstTimeEligible = promoAvail && !codeBeatsPromo;                  // โปรจองครั้งแรกที่ "ใช้จริง"
   const discountApplied = codeFinal != null && (!promoAvail || codeBeatsPromo);   // โค้ดที่ "ใช้จริง" (จะถูกตัดสิทธิ์)
-  const basePrice = firstTimeEligible ? Math.min(slot.price, firstTimePrice) : slot.price;
+  const basePrice = firstTimeEligible ? Math.min(slot.price, specialPrice) : slot.price;
   const discountAmount = discountApplied ? codeSaves : 0;
   const finalPrice = Math.max(0, basePrice - discountAmount);
   // ชวนเพื่อนมาตี: เฉพาะการจองที่จ่ายเงินจริง ตั้งแต่ 60 นาที (ไม่ใช้สิทธิ์แพ็คเกจ / ไม่ใช่จอง 2 สนาม / ไม่ใช่การจองฟรี) — เซิร์ฟเวอร์ตรวจซ้ำอีกชั้นเสมอ
@@ -1759,7 +1830,7 @@ function CheckoutPage({ booking, onCancel, onConfirm, onConfirmWithPackage, onCo
           <Row label={`🕐 ${t.time}`} val={slot.label} />
           <Row label={`⏱ ${t.duration}`} val={`${slot.durationMinutes} ${t.minutesLabel}`} />
           {isGroup && <Row label={lang==="th"?"ราคาต่อสนาม":"Per court"} val={`฿${(slot.unitPrice ?? slot.price/courts.length).toLocaleString()} × ${courts.length}`} />}
-          {firstTimeEligible && !useCredit && <Row label="🎉" val={lang==="th"?"ราคาพิเศษจองครั้งแรก":"First booking promo"} />}
+          {firstTimeEligible && !useCredit && <Row label={xmasOn ? "🎄" : "🎉"} val={xmasOn ? (lang==="th"?"ราคาโปร Christmas & New Year":"Christmas & New Year price") : (lang==="th"?"ราคาพิเศษจองครั้งแรก":"First booking promo")} />}
           {discountApplied && !useCredit && <Row label="🏷" val={`-฿${discountAmount.toLocaleString()}`} />}
           <div style={{borderTop:"1px solid var(--dv)",margin:"12px 0"}} />
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
@@ -1828,7 +1899,16 @@ function CheckoutPage({ booking, onCancel, onConfirm, onConfirmWithPackage, onCo
               : "Your first booking is at the regular price (the first-booking offer doesn't apply). Book 60 minutes or more — once confirmed, you and your friend each get a free 1-hour package."}</p>
           </div>
         )}
-        {!useCredit && firstTimeEligible && (
+        {!useCredit && firstTimeEligible && xmasOn && (
+          <div data-testid="xmas-box" style={{display:"flex",gap:10,alignItems:"flex-start",padding:"13px 14px",borderRadius:10,border:"1.5px solid #2d7a4f",background:"rgba(45,122,79,.08)"}}>
+            <span style={{fontSize:20,flexShrink:0}}>🎄</span>
+            <div>
+              <p style={{fontSize:13.5,fontWeight:700,color:"#2d7a4f"}}>{lang==="th"?"โปร Christmas & New Year MEGA SALE":"Christmas & New Year MEGA SALE"}</p>
+              <p style={{fontSize:12,color:"var(--mu)",marginTop:2,lineHeight:1.6}}>{lang==="th"?`เหลือจ่ายแค่ ฿${xmasP.toLocaleString()} (จากปกติ ฿${slot.price.toLocaleString()}) — ราคานี้ใช้ร่วมกับโค้ดส่วนลดและโปรชวนเพื่อนไม่ได้ ถ้าต้องการชวนเพื่อนมาตี (ราคาปกติ) ให้ใส่เบอร์เพื่อนด้านล่าง`:`Pay only ฿${xmasP.toLocaleString()} (regular ฿${slot.price.toLocaleString()}) — can't be combined with discount codes or bring-a-friend. To bring a friend (regular price), enter their number below.`}</p>
+            </div>
+          </div>
+        )}
+        {!useCredit && firstTimeEligible && !xmasOn && (
           <div style={{display:"flex",gap:10,alignItems:"flex-start",padding:"13px 14px",borderRadius:10,border:"1.5px solid #2d7a4f",background:"rgba(45,122,79,.08)"}}>
             <span style={{fontSize:20,flexShrink:0}}>🎉</span>
             <div>
@@ -1845,7 +1925,14 @@ function CheckoutPage({ booking, onCancel, onConfirm, onConfirmWithPackage, onCo
                 ? "ใส่เบอร์เพื่อนที่ชวนมาตี — เมื่อแอดมินยืนยันการจองนี้ และเพื่อนจองครั้งแรกสำเร็จ คุณและเพื่อนจะได้แพ็คเกจฟรีคนละ 1 ชั่วโมง (60 นาที) ใช้ได้ทุกวัน ทุกเวลา ไม่มีวันหมดอายุ • เพื่อนต้องจองครั้งแรกตั้งแต่ 60 นาทีขึ้นไป (จอง 30 นาทีไม่นับ)"
                 : "Enter your friend's number — once this booking is confirmed and your friend completes their first booking, you both get a free 1-hour (60 min) package, valid any day/time, no expiry. Your friend's first booking must be 60 minutes or more (30 minutes doesn't count)."}
             </p>
-            {firstTimePrice != null && firstTimePrice < slot.price && (
+            {xmasUnit != null && xmasP < slot.price && (
+              <p data-testid="friend-xmas-note" style={{fontSize:12,fontWeight:700,lineHeight:1.6,margin:"0 0 9px",padding:"7px 10px",borderRadius:8,background:"rgba(244,126,31,.12)",color:"#B4520A"}}>
+                {lang==="th"
+                  ? `⚠️ ชวนเพื่อนมาตีจะจ่ายราคาปกติ ฿${slot.price.toLocaleString()} (ไม่ได้ราคาโปร Christmas ฿${xmasP.toLocaleString()}) — ไม่ต้องใส่เบอร์เพื่อนถ้าต้องการราคาโปร`
+                  : `⚠️ Bringing a friend means the regular price ฿${slot.price.toLocaleString()} (no Christmas price ฿${xmasP.toLocaleString()}) — leave the friend number empty to get the promo price.`}
+              </p>
+            )}
+            {xmasUnit == null && firstTimePrice != null && firstTimePrice < slot.price && (
               <p data-testid="friend-promo-note" style={{fontSize:12,fontWeight:700,lineHeight:1.6,margin:"0 0 9px",padding:"7px 10px",borderRadius:8,background:"rgba(244,126,31,.12)",color:"#B4520A"}}>
                 {lang==="th"
                   ? `⚠️ ลูกค้าใหม่ที่ชวนเพื่อนจะจ่ายราคาปกติ ฿${slot.price.toLocaleString()} (ไม่ได้ราคาโปรจองครั้งแรก ฿${firstTimePrice.toLocaleString()}) — ถ้าไม่ชวนเพื่อน จะได้ราคาโปร`
@@ -1861,12 +1948,14 @@ function CheckoutPage({ booking, onCancel, onConfirm, onConfirmWithPackage, onCo
             {friendChk.status === "bad" && <p data-testid="friend-note" style={{fontSize:12,marginTop:6,color:"#c0392b",lineHeight:1.6}}>❌ {referralReasonMsg(friendChk.reason, lang)}</p>}
             {refBlocked && friendPhone.length === 10 && friendChk.status !== "checking" && <p style={{fontSize:11.5,marginTop:4,color:"var(--mu)"}}>{lang==="th" ? "แก้ไขหรือลบเบอร์เพื่อนออกเพื่อไปต่อ" : "Fix or clear the friend's number to continue."}</p>}
           </div>
-        ) : (friendPhone.length > 0 && finalPrice === 0 && !isGroup && !useCredit ? (
+        ) : (useCredit ? (
+          <p data-testid="friend-pkg-note" style={{fontSize:12,color:"var(--mu)",lineHeight:1.6}}>👫 {lang==="th" ? "ไม่สามารถชวนเพื่อนในการจองที่ใช้แพ็คเกจได้ (ชวนเพื่อนมาตีใช้ได้เฉพาะการจองที่จ่ายเงิน)" : "Bring-a-friend isn't available on bookings that use a package (paid bookings only)."}</p>
+        ) : friendPhone.length > 0 && finalPrice === 0 && !isGroup && !useCredit ? (
           <p data-testid="friend-free-note" style={{fontSize:12,color:"var(--mu)",lineHeight:1.6}}>👫 {lang==="th" ? "การจองที่ไม่ต้องจ่ายเงิน (โค้ดครอบคลุมทั้งยอด) ใช้ชวนเพื่อนไม่ได้" : "Free bookings can't be used for bring-a-friend."}</p>
         ) : (!isGroup && !useCredit && slot.durationMinutes < 60 ? (
           <p data-testid="friend-short-note" style={{fontSize:12,color:"var(--mu)",lineHeight:1.6}}>👫 {lang==="th" ? "ชวนเพื่อนมาตีใช้ได้กับการจองตั้งแต่ 60 นาทีขึ้นไป" : "Bring-a-friend is for bookings of 60 minutes or more."}</p>
         ) : null))}
-        {!useCredit && !isGroup && (   // ช่องโค้ดแสดงตลอด รวมถึงลูกค้าใหม่ — ระบบเลือกราคาที่ถูกกว่าระหว่างโปรจองครั้งแรกกับโค้ดให้เอง
+        {!useCredit && !isGroup && !xmasOn && (   // ช่องโค้ดแสดงตลอด (ยกเว้นรายการที่ได้ราคาโปร Christmas — ใช้ร่วมกับโค้ดไม่ได้) รวมถึงลูกค้าใหม่ — ระบบเลือกราคาที่ถูกกว่าระหว่างโปรจองครั้งแรกกับโค้ดให้เอง
           <div>
             <label style={{fontSize:13,fontWeight:600,color:"var(--br)",marginBottom:7,display:"block"}}>{t.discount}</label>
             <div style={{display:"flex",gap:8}}>
@@ -2213,6 +2302,12 @@ function Dot({ color, label }) {
 function PackagePage({ lang="th", lineSession, onLineLogin, onLinkPhone }) {
   const t = T[lang];
   const promo = usePromo1111(); // โปร 11.11 เปิดอยู่ → แสดงรายการโปรแทนแพ็คเกจปกติ
+  const xmasSale = useXmasSale();
+  useEffect(() => { // มาจากแบนเนอร์ Christmas หน้าแรก → เลื่อนไปที่แพ็คเกจ Christmas
+    if (!window.__xmasScroll) return; window.__xmasScroll = false;
+    const id = setTimeout(() => document.getElementById("promo-xmas")?.scrollIntoView({ behavior: "smooth", block: "start" }), 450);
+    return () => clearTimeout(id);
+  }, []);
   useEffect(() => { // มาจากแบนเนอร์หน้าแรก → เลื่อนลงไปที่รายการโปรให้เห็นตัวเลือกชัดๆ (ครั้งเดียว)
     if (!window.__promoScroll) return; window.__promoScroll = false;
     const id = setTimeout(() => document.getElementById("promo-1111")?.scrollIntoView({ behavior: "smooth", block: "start" }), 450);
@@ -2273,7 +2368,7 @@ function PackagePage({ lang="th", lineSession, onLineLogin, onLinkPhone }) {
       tier: selected.tier, credits: selected.credits, promo: selected.promo, customerId: phone, customerName: name.trim(),
     });
     setCreating(false);
-    const promoErr = { promo_ended: lang==="th" ? "โปร 11.11 ปิดรับซื้อแล้ว" : "The 11.11 promo has ended", promo_not_started: lang==="th" ? "โปร 11.11 ยังไม่เปิดขาย (เริ่ม 10 พ.ย. 69 เวลา 00:00)" : "The 11.11 promo hasn't started yet (starts 10 Nov 2026, 00:00)", promo_columns_missing: lang==="th" ? "ระบบโปรยังตั้งค่าไม่ครบ กรุณาแจ้งแอดมิน" : "Promo setup is incomplete. Please contact admin." }[error];
+    const promoErr = { promo_ended: selected?.label ? (lang==="th" ? "โปร Christmas ปิดรับซื้อแล้ว" : "The Christmas promo has ended") : (lang==="th" ? "โปร 11.11 ปิดรับซื้อแล้ว" : "The 11.11 promo has ended"), promo_not_started: selected?.label ? (lang==="th" ? "โปร Christmas ยังไม่เปิดขาย (เริ่ม 25 ธ.ค. 69 เวลา 00:00)" : "The Christmas promo hasn't started yet (starts 25 Dec 2026, 00:00)") : (lang==="th" ? "โปร 11.11 ยังไม่เปิดขาย (เริ่ม 10 พ.ย. 69 เวลา 00:00)" : "The 11.11 promo hasn't started yet (starts 10 Nov 2026, 00:00)"), promo_columns_missing: lang==="th" ? "ระบบโปรยังตั้งค่าไม่ครบ กรุณาแจ้งแอดมิน" : "Promo setup is incomplete. Please contact admin." }[error];
     if (error || !pkgRow) { setCreateErr(promoErr || accountErrMsg(error, lang) || (lang==="th" ? "สร้างรายการไม่สำเร็จ ลองใหม่อีกครั้ง" : "Failed to create order, please try again")); return; }
     setPkg(pkgRow);
     const utm = getStoredUtm();
@@ -2428,6 +2523,31 @@ function PackagePage({ lang="th", lineSession, onLineLogin, onLinkPhone }) {
         )}
       </section>
 
+      {xmasSale.show && (() => {
+        const it = PROMO_1111.items.find(i => i.code === "XMAS-15"), th = lang === "th";
+        const sel = selected?.promo === it.code, open = xmasSale.packageOpen;
+        return (
+          <section id="promo-xmas" data-testid="xmas-package-section" style={{scrollMarginTop:96,marginBottom:6}}>
+            <StepHead n="🎄" label={th ? "Christmas & New Year Special Package" : "Christmas & New Year Special Package"} />
+            <button disabled={!open} onClick={() => setSelected({ promo: it.code, tier: it.tier, credits: it.credits, price: it.price, days: it.days, name: it.name, label: it.label })} aria-pressed={sel} data-testid="xmas-pkg-card"
+              style={{width:"100%",textAlign:"left",padding:"14px",borderRadius:14,border:`2px solid ${sel ? "var(--or)" : "#C8321E"}`,background:sel ? "var(--or-bg)" : "linear-gradient(135deg,#FFF3E3,#FFE3C8)",cursor:open ? "pointer" : "not-allowed",opacity:open ? 1 : .75,display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,fontFamily:"'Noto Sans Thai',sans-serif"}}>
+              <span>
+                <span style={{display:"block",fontSize:12,fontWeight:800,color:"#C8321E",letterSpacing:1}}>SESSION</span>
+                <span style={{display:"block",fontSize:30,fontWeight:900,color:"var(--br)",lineHeight:1}}>15 {th ? "ชม." : "hrs"}</span>
+                <span style={{display:"block",fontSize:12,color:"var(--tx)",marginTop:4}}>{th ? "เฉลี่ยเพียง ฿375/ชม. • ใช้ได้ทุกเวลา" : "Just ฿375/hr avg • any time"}</span>
+                <span style={{display:"block",fontSize:11.5,color:"var(--mu)",marginTop:2}}>{th ? "อายุ 90 วัน นับจากวันแรกที่ใช้งาน" : "Valid 90 days from first use"}</span>
+              </span>
+              <span style={{textAlign:"right",flexShrink:0}}>
+                <span style={{display:"block",fontSize:11,color:"var(--mu)",textDecoration:"line-through"}}>฿{(15 * 590).toLocaleString()}</span>
+                <span style={{display:"block",fontSize:28,fontWeight:900,color:sel ? "var(--or)" : "#C8321E",lineHeight:1.1}}>฿{it.price.toLocaleString()}</span>
+              </span>
+            </button>
+            <p style={{fontSize:11.5,color:"var(--mu)",marginTop:6,lineHeight:1.6}}>{open
+              ? (th ? "🗓 ซื้อได้เฉพาะ 25 ธ.ค. 69 – 15 ม.ค. 70 เท่านั้น • ไม่ใช้ร่วมกับโค้ดส่วนลด" : "On sale 25 Dec 2026 – 15 Jan 2027 only • not combinable with discount codes")
+              : (th ? "🗓 เปิดขาย 25 ธ.ค. 69 เวลา 00:00 น. – 15 ม.ค. 70 เท่านั้น" : "On sale from 25 Dec 2026, 00:00 until 15 Jan 2027")}</p>
+          </section>
+        );
+      })()}
       {/* เลือกซื้อแพ็คเกจใหม่ — ระหว่างโปร 11.11 แสดงรายการโปรแทนแพ็คเกจปกติ */}
       {promo.active ? (
         <section>
@@ -3925,7 +4045,10 @@ function AdminDashboard({ token, onLogout }) {
   const [nbConfirmText, setNbConfirmText] = useState(null); // ข้อความยืนยันนัดเรียนกับโค้ช ให้แอดมินคัดลอกไปส่งในแชท LINE OA
   const [nbCopied, setNbCopied] = useState(false);
   const [coachNames, setCoachNames] = useState(() => { try { return JSON.parse(localStorage.getItem("nova_coach_names") || "[]"); } catch { return []; } }); // ชื่อโค้ชที่เคยใช้ (ไว้เลือกเร็ว)
-  const nbAutoUnit = nb.date ? getDurationPrice(Math.floor(nb.startMin / 60), new Date(nb.date + "T00:00:00"), nb.duration).price : 0;
+  const nbAutoUnit = nb.date ? (() => { // ราคาอัตโนมัติ = ราคาปกติ หรือราคาโปร Christmas ถ้าวันที่เล่นอยู่ในช่วงโปร (แอดมินแก้ราคาเองได้)
+    const d = new Date(nb.date + "T00:00:00"), reg = getDurationPrice(Math.floor(nb.startMin / 60), d, nb.duration).price, x = xmasUnitPrice(d, nb.duration);
+    return x != null && x < reg ? x : reg;
+  })() : 0;
   const [nbFriend, setNbFriend] = useState(""); // ชวนเพื่อนมาตี (จองแทน): เบอร์เพื่อน — ไม่บังคับ
   const nbUnit = nb.price !== "" ? Number(nb.price) : nbAutoUnit; // ราคาต่อสนาม (ว่าง = ราคาปกติ)
   const nbNameOk = nb.name.trim().length >= 1 && nb.name.trim().length <= 40;
@@ -4154,7 +4277,7 @@ function AdminDashboard({ token, onLogout }) {
   const slNameOk = slLinked || (sl.name.trim().length >= 1 && Array.from(sl.name.trim()).length <= 40);
   const slPhoneOk = /^[0-9]{10}$/.test(sl.phone);
   const slCanSubmit = slPhoneOk && slNameOk && slPriceOk && slNoteOk && !slBusy;
-  const slLabel = !slItem ? "" : sl.kind === "promo" ? `โปร 11.11 ${slItem.name} (${slItem.tier === "peak" ? "ทุกเวลา" : "จ.–ศ. ก่อน 16:00"}) ${slItem.credits} ครั้ง` : sl.kind === "package"
+  const slLabel = !slItem ? "" : sl.kind === "promo" ? `${slItem.label ? slItem.label + " " : "โปร 11.11 "}${slItem.name} (${slItem.tier === "peak" ? "ทุกเวลา" : "จ.–ศ. ก่อน 16:00"}) ${slItem.credits} ครั้ง` : sl.kind === "package"
     ? `แพ็คเกจสนาม ${sl.tier === "peak" ? "Peak" : "Off Peak"} ${sl.credits} ครั้ง`
     : `คอร์สโค้ช ${coachLabel(slItem, "th")}`;
   const submitSell = async () => {
@@ -4744,7 +4867,7 @@ const refTag = (b) => { // ชวนเพื่อนมาตี: ป้าย
                 <div>
                   <label style={{fontSize:12.5,fontWeight:600,color:"var(--br)",display:"block",marginBottom:6}}>สินค้า</label>
                   <div style={{display:"flex",gap:8}}>
-                    {[["package", "🎟 แพ็คเกจสนาม"], ["coach", "👤 คอร์สโค้ช"], ...(slCatalog?.promo?.open ? [["promo", "🔥 โปร 11.11"]] : [])].map(([v, label]) => (
+                    {[["package", "🎟 แพ็คเกจสนาม"], ["coach", "👤 คอร์สโค้ช"], ...(slCatalog?.promo?.open ? [["promo", "🔥 โปรพิเศษ"]] : [])].map(([v, label]) => (
                       <button key={v} onClick={() => setSl(p => ({ ...p, kind: v, price: "", note: "" }))} style={{flex:1,padding:"10px 6px",borderRadius:8,border:`2px solid ${sl.kind === v ? "var(--or)" : "var(--dv)"}`,background:sl.kind === v ? "var(--or-bg)" : "#fff",color:sl.kind === v ? "var(--or)" : "var(--mu)",fontWeight:700,fontSize:13.5,cursor:"pointer"}}>{label}</button>
                     ))}
                   </div>
@@ -4757,7 +4880,7 @@ const refTag = (b) => { // ชวนเพื่อนมาตี: ป้าย
                       <div key={g}>
                         <p style={{fontSize:12,fontWeight:700,color:"var(--br)",marginBottom:6}}>{gl}</p>
                         <div style={{display:"flex",gap:8}}>
-                          {(slCatalog.promo.items || []).filter(x => (x.tier === "peak" ? "all" : "day") === g).map(it => (
+                          {(slCatalog.promo.items || []).filter(x => x.open !== false && (x.tier === "peak" ? "all" : "day") === g).map(it => (
                             <button key={it.code} onClick={() => setSl(p => ({ ...p, promo: it.code, price: "" }))} style={{flex:1,padding:"9px 4px",borderRadius:8,border:`2px solid ${sl.promo === it.code ? "var(--or)" : "var(--dv)"}`,background:sl.promo === it.code ? "var(--or-bg)" : "#fff",color:sl.promo === it.code ? "var(--or)" : "var(--mu)",fontWeight:700,fontSize:12.5,cursor:"pointer"}}>{it.credits} ครั้ง<br /><span style={{fontWeight:600}}>฿{it.price.toLocaleString()}</span></button>
                           ))}
                         </div>
