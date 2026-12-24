@@ -260,11 +260,14 @@ const PROMO_1111 = {
     "DAY-3":  { name: "Day Starter",       tier: "offpeak", credits: 3,  price: 1290, days: 30 },
     "DAY-6":  { name: "Day Plus",          tier: "offpeak", credits: 6,  price: 2490, days: 60 },
     "DAY-11": { name: "Day 11.11 Special", tier: "offpeak", credits: 11, price: 4399, days: 111 },
+    // Christmas & New Year Special Package (ต้องตรงกับ booking-actions.js) — มีช่วงขายของตัวเอง
+    "XMAS-15": { name: "Christmas 15 ชม.", label: "Christmas & New Year", tier: "peak", credits: 15, price: 5625, days: 90, startsAt: "2026-12-25T00:00:00+07:00", endsAt: "2027-01-15T23:59:59.999+07:00" },
   },
 };
 const PROMO_TAG = "1111:";
-const promoOpen = () => Date.now() >= Date.parse(PROMO_1111.startsAt) && Date.now() <= Date.parse(PROMO_1111.endsAt);
-const promoNotStarted = () => Date.now() < Date.parse(PROMO_1111.startsAt);
+const promoOpen = (item) => Date.now() >= Date.parse(item?.startsAt || PROMO_1111.startsAt) && Date.now() <= Date.parse(item?.endsAt || PROMO_1111.endsAt);
+const promoNotStarted = (item) => Date.now() < Date.parse(item?.startsAt || PROMO_1111.startsAt);
+const promoName = (item) => `${item?.label ? "" : "โปร 11.11 "}${item?.label || item?.name}${item?.label ? ` ${item.name}` : ""}`;
 const COUNT_FIRST_PLAY_DAY = true;
 const addDaysIso = (iso, n) => { const [y, m, d] = iso.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
 const packageWindowEnd = (firstPlayDate, days) => addDaysIso(firstPlayDate, Math.max(1, Number(days) || 1) - (COUNT_FIRST_PLAY_DAY ? 1 : 0));
@@ -1117,7 +1120,7 @@ export default async function handler(req, res) {
         for (const tier of ["peak", "offpeak"]) for (const credits of [2, 5, 10]) packages.push({ tier, credits, price: PACKAGE_PRICES[tier][credits].price, days: PACKAGE_PRICES[tier][credits].days });
         const coach = [];
         for (const audience of ["adult", "kid"]) for (const type of ["duo", "private"]) for (const s of COACH_SESSIONS) coach.push(coachQuote(audience, type, s));
-        const promo = { open: promoOpen(), startsAt: PROMO_1111.startsAt, endsAt: PROMO_1111.endsAt, items: Object.entries(PROMO_1111.items).map(([code, it]) => ({ code, ...it })) };
+        const promo = { open: Object.values(PROMO_1111.items).some((it) => promoOpen(it)), startsAt: PROMO_1111.startsAt, endsAt: PROMO_1111.endsAt, items: Object.entries(PROMO_1111.items).map(([code, it]) => ({ code, ...it, open: promoOpen(it) })) };
         res.status(200).json({ packages, coach, promo });
         return;
       }
@@ -1132,9 +1135,9 @@ export default async function handler(req, res) {
         if (kind === "promo") {
           const item = PROMO_1111.items[p.promo];
           if (!item) { res.status(400).json({ error: "invalid_product" }); return; }
-          if (!promoOpen()) { res.status(400).json({ error: promoNotStarted() ? "promo_not_started" : "promo_ended" }); return; }
+          if (!promoOpen(item)) { res.status(400).json({ error: promoNotStarted(item) ? "promo_not_started" : "promo_ended" }); return; }
           pkgTier = item.tier; pkgCredits = item.credits; def = { price: item.price, days: item.days };
-          list = item.price; label = `โปร 11.11 ${item.name} (${item.tier === "peak" ? "ทุกเวลา" : "จ.–ศ. ก่อน 16:00"}) ${item.credits} ครั้ง`;
+          list = item.price; label = `${promoName(item)} (${item.tier === "peak" ? "ทุกเวลา" : "จ.–ศ. ก่อน 16:00"}) ${item.credits} ครั้ง`;
         } else if (kind === "package") {
           def = PACKAGE_PRICES[p.tier]?.[Number(p.credits)];
           if (!def) { res.status(400).json({ error: "invalid_product" }); return; }
@@ -1184,7 +1187,7 @@ export default async function handler(req, res) {
           console.error("sellToCustomer insert failed:", ins.body); res.status(500).json({ error: "insert_failed" }); return;
         }
         await notifyTelegram(
-          `🛒 <b>แอดมินบันทึกขาย${kind === "coach" ? "คอร์สโค้ช" : kind === "promo" ? "แพ็คเกจโปร 11.11" : "แพ็คเกจสนาม"}ให้ลูกค้า</b>\n\n` +
+          `🛒 <b>แอดมินบันทึกขาย${kind === "coach" ? "คอร์สโค้ช" : kind === "promo" ? "แพ็คเกจโปร" : "แพ็คเกจสนาม"}ให้ลูกค้า</b>\n\n` +
           `📦 ${esc(label)}\n👤 ${esc(name)}\n📞 ${customerId}\n` +
           `💰 ฿${price.toLocaleString()}${price !== list ? ` (ราคาป้าย ฿${list.toLocaleString()} • ลด ฿${(list - price).toLocaleString()})` : ""} • ${price > 0 ? "รับเงินโอนแล้ว" : "แจกฟรี"}\n` +
           (note ? `📝 ${esc(note)}\n` : "") +
